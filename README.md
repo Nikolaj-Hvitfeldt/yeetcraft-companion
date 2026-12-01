@@ -43,7 +43,9 @@ not an MVP gate.
 - Fail-closed tracked-character config (`YEETCRAFT_TRACKED_GUIDS`, `WOW_LOG_TIMEZONE`)
 - Local SQLite storage with persist-once offsets
 - File watching / resume (`internal/logwatcher`)
-- Headless capture command (`cmd/yeetcraft-companion --log-file <path> [--once]`)
+- Headless capture command (`cmd/yeetcraft-companion --log-file <path> [--once]`);
+  it follows a newer `WoWCombatLog*.txt` in the same folder once the current
+  log is read (see [docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md))
 
 **Implemented (Phase 4, see [docs/PHASE_4_UPLOAD_QUEUE.md](docs/PHASE_4_UPLOAD_QUEUE.md)):**
 

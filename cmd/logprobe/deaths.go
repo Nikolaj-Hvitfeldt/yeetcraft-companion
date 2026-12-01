@@ -3,18 +3,26 @@ package main
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/detection"
 )
 
-func printDeathSummary(stdout io.Writer, deaths []detection.DeathCandidate) {
+// printDeathSummary prints death candidates. Victim GUIDs are redacted unless
+// showGUIDs is set: diagnostic output tends to be pasted into issues or chat,
+// and --track-all-diagnostic covers every party member, not only the user.
+func printDeathSummary(stdout io.Writer, deaths []detection.DeathCandidate, showGUIDs bool) {
 	fmt.Fprintf(stdout, "player_deaths: %d\n", len(deaths))
 	for i, death := range deaths {
 		fmt.Fprintf(stdout, "death_%d_line: %d\n", i+1, death.LineNumber)
 		if death.Timestamp != "" {
 			fmt.Fprintf(stdout, "death_%d_timestamp: %s\n", i+1, death.Timestamp)
 		}
-		fmt.Fprintf(stdout, "death_%d_victim_guid: %s\n", i+1, death.VictimGUID)
+		victim := redactGUID(death.VictimGUID)
+		if showGUIDs {
+			victim = death.VictimGUID
+		}
+		fmt.Fprintf(stdout, "death_%d_victim_guid: %s\n", i+1, victim)
 		if death.HoldReason != "" {
 			fmt.Fprintf(stdout, "death_%d_hold_reason: %s\n", i+1, death.HoldReason)
 		}
@@ -50,4 +58,18 @@ func printDeathSummary(stdout io.Writer, deaths []detection.DeathCandidate) {
 			fmt.Fprintf(stdout, "%s_overkill: %d\n", prefix, cause.Cause.Overkill)
 		}
 	}
+}
+
+// redactGUID keeps the GUID type and the last four characters, enough to
+// tell deaths apart in one report without identifying the character.
+func redactGUID(guid string) string {
+	kind, _, found := strings.Cut(guid, "-")
+	if !found {
+		return "<redacted>"
+	}
+	tail := guid
+	if len(tail) > 4 {
+		tail = tail[len(tail)-4:]
+	}
+	return kind + "-<redacted>-" + tail
 }

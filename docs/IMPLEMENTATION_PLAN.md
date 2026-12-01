@@ -854,7 +854,7 @@ IDs, and SQLite. No HTTP upload, review UI, or Wails shell.
 | Truncation | `TestTruncationPersistOnce` — file shrink keeps one event; watcher generation reset covered in `internal/logwatcher/watcher_test.go` |
 | Rotation | `TestRotationPersistOnce` plus `TestWatcherRotateToNewFilename` / `TestWatcherReplaceSamePathStartsNewGeneration` |
 | Persist-once / crash-before-ack | `internal/storage/storage_test.go` `TestCrashBeforeAckRollbackAndReplay`, `TestOffsetDoesNotAdvanceWhenTransactionAborts` |
-| Process exit abandons run | `internal/session/session_test.go` `TestManagerCloseNeverCompletesActiveRun`; continuous mode calls `session.Close()` on SIGTERM/interrupt |
+| Process exit keeps the run | Changed after review C3-01: SIGTERM/interrupt exits 0 and leaves the active run `active` so a restart mid-key re-binds deaths (`cmd/yeetcraft-companion` `TestShutdownKeepsActiveRunAndExitsZero`). `session.Close()` still never completes a run (`TestManagerCloseNeverCompletesActiveRun`) |
 | CI matrix | `.github/workflows/go.yml` runs `gofmt`, `go test ./...`, and `go vet ./...` on `ubuntu-latest` and `windows-latest` |
 
 **Not Phase 2 (still deferred):** `internal/uploader`, `internal/review`,

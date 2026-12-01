@@ -37,10 +37,12 @@ acknowledgement or an explicit, audited operator action.
 | HTTP 401/403 | `pending`, uploader paused | `status` (paused) | `retry` | `…/401_paused` |
 | Captured before encounter context (schema v1) | `needs_review` `local_encounter_unknown` | `status`, `review` | `requeue`, `ignore` | `TestMigrateV1DatabaseAddsOutboxAndHoldsLegacyEvents` |
 | Death before any `CHALLENGE_MODE_START` | `held` `run_context_incomplete`, placeholder run | `status`, `review` | `ignore` | `TestDeathBeforeAnyRunIsHeldInsteadOfFailingCapture` |
-| Death after the run ended | `held` `run_context_incomplete`, last run | `status`, `review` | `ignore` | same test |
+| Death after the run ended (successful or failed `CHALLENGE_MODE_END`, inactivity timeout) | `held` `run_context_incomplete`, last run | `status`, `review` | `ignore` | same test, `TestFailedEndAbandonsRunAndHoldsLaterDeaths`, `TestInactivityAbandonEndsTrackerRun` |
 | Timezone-less log without `WOW_LOG_TIMEZONE`, DST-ambiguous or invalid timestamp | `held` with the instant hold code, raw log time kept | `status`, `review` | `ignore` | `TestTimezoneLessHeldDeathsAreAllKept` |
 | Held deaths across restarts, files, copies of the log | each kept once with a stable ID | `review` | — | `TestHeldDeathsSurviveRestartWithStableIDs`, `TestHeldEventsGetDistinctNegativeOrdinals` |
-| Run abandoned (superseded, inactivity, shutdown) | event unaffected (`pending` → uploads) | `review list --all` shows run status `abandoned` | automatic | `TestAbandonedRunDeathsStayInTheOutbox` |
+| Run abandoned (superseded, failed `CHALLENGE_MODE_END` with a key level, inactivity) | event unaffected (`pending` → uploads) | `review list --all` shows run status `abandoned` | automatic | `TestAbandonedRunDeathsStayInTheOutbox` |
+| Companion stopped mid-key (Ctrl+C, SIGTERM, console closed) | run stays `active`, exit code 0; after a restart later deaths bind to it again. Inactivity or the next `CHALLENGE_MODE_START` closes it if the key really ended | `status` capture `runs (active: …)` | automatic | `TestShutdownKeepsActiveRunAndExitsZero`, `TestCanceledPollIsCleanShutdown` |
+| Log line over 256 KiB (for example NUL padding after a crash) or malformed line | skipped and counted, capture continues past it (the line is never printed) | `status` capture `skipped lines` | — | `TestOversizedLineIsSkippedAndReported`, `TestScanReaderSkipsOversizedLines` |
 | Untracked party member dies during a run | not an event; per-run count | `status` capture line `untracked deaths` | — | `TestUntrackedPartyDeathsAreCountedNotStored` |
 | Pending event without an outbox row (should never happen) | `unqueued` | `status`, `review` | report | `TestReviewCountsCoverEveryEvent` |
 
@@ -184,7 +186,8 @@ realms. The dungeon name comes from `CHALLENGE_MODE_START` and is kept in
 `status` now has three separate sections:
 
 ```text
-Capture health      events captured (held), runs, untracked deaths, last commit
+Capture health      events captured (held), runs, untracked deaths, last commit,
+                    combat log followed, skipped lines (oversized, malformed)
 Review              needs review: N (held a, needs_review b, failed c); ignored locally; hints (local only)
 Sync health         upload config, pending/in flight, uploaded, needs review, failed, ignored, last sync, errors, pause
 ```

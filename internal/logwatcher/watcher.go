@@ -18,6 +18,11 @@ type Watcher struct {
 	MaxLineSize int
 	ChunkSize   int
 
+	// OnReset, when set, runs when a poll starts a new file generation
+	// (truncation or replacement), before any event of the new content is
+	// handled. Line numbers restart there, so line-scoped state must go.
+	OnReset func()
+
 	committed CommittedOffset
 	identity  Identity
 	lastInfo  os.FileInfo
@@ -90,18 +95,27 @@ func (w *Watcher) Poll(ctx context.Context, handle parser.EventHandler) (PollRes
 		Path:            w.Path,
 		DeviceInode:     deviceInode,
 		HeadFingerprint: fingerprint(head),
+		HeadComplete:    len(head) == defaultHeadSize,
 	}
 
+	// The committed state has seen the offset plus any buffered partial line;
+	// a file shorter than that was truncated even if the offset still fits.
+	consumedEnd := w.committed.ByteOffset + int64(len(w.committed.PartialLine))
 	result := PollResult{Committed: w.committed}
-	result.Truncated = info.Size() < w.committed.ByteOffset
-	result.Replaced = isReplacement(w.identity, currentIdentity, w.lastInfo, info, w.committed.ByteOffset)
+	result.Truncated = info.Size() < consumedEnd
+	result.Replaced = isReplacement(w.identity, currentIdentity, w.lastInfo, info, consumedEnd)
 
 	generation := w.committed.Generation
 	if result.Truncated || result.Replaced {
 		generation++
 		w.committed = ResetOffset(generation)
 		w.identity = currentIdentity
-	} else if w.identity.DeviceInode == "" {
+		if w.OnReset != nil {
+			w.OnReset()
+		}
+	} else if w.identity.DeviceInode == "" || !w.identity.HeadComplete {
+		// Same file, still growing into the head window: refresh the
+		// fingerprint until it is complete and can be persisted.
 		w.identity = currentIdentity
 	}
 

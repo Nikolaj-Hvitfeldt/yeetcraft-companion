@@ -18,8 +18,11 @@ type ResumeState struct {
 }
 
 type ScanSummary struct {
-	LinesComplete       int
-	EmptyLines          int
+	LinesComplete int
+	EmptyLines    int
+	// OversizedLines counts lines skipped because they exceeded the maximum
+	// line size. They are included in LinesComplete but never parsed.
+	OversizedLines      int
 	IncompleteTail      bool
 	IncompleteTailBytes int
 	BytesConsumed       int64
@@ -87,12 +90,16 @@ func ScanReaderFrom(
 		resume.ParserState = state
 	}
 
+	// Resync mode: a line over maxLineSize is skipped to its terminator and
+	// counted instead of stopping the scan, so one corrupt region (for example
+	// NUL padding after a crash) cannot wedge capture at the same offset.
 	lineReader := NewLineReader(maxLineSize)
+	lineReader.SetDiscarding(state.DiscardingLine)
 	initialPending := resume.PendingLine
 	if initialPending != "" {
-		if _, err := lineReader.Write([]byte(initialPending)); err != nil {
-			return summary, resume, &LineError{Op: "resume", LineNumber: resume.LineNumber + 1, Err: err}
-		}
+		// Pending content is shorter than the maximum and has no '\n', so it
+		// yields no lines.
+		lineReader.WriteLines([]byte(initialPending))
 	}
 
 	counting := &countingReader{reader: reader}
@@ -103,13 +110,21 @@ func ScanReaderFrom(
 	for {
 		n, readErr := counting.Read(chunk)
 		if n > 0 {
-			lines, lineErr := lineReader.Write(chunk[:n])
+			lines := lineReader.WriteLines(chunk[:n])
 			for _, line := range lines {
 				lineNumber++
 				summary.LinesComplete++
-				event := ParseLine(lineNumber, line, state)
+				if line.Oversized {
+					summary.OversizedLines++
+					state.OversizedLines++
+					continue
+				}
+				event := ParseLine(lineNumber, line.Content, state)
 				if event.Kind == KindEmpty {
 					summary.EmptyLines++
+				}
+				if event.Kind == KindMalformed {
+					state.MalformedLines++
 				}
 				recordTypedSummary(&summary, event.Typed)
 				if err := handle(event); err != nil {
@@ -121,13 +136,6 @@ func ScanReaderFrom(
 					return summary, resume, fmt.Errorf("%w at combat log line %d: %w", ErrEventHandler, lineNumber, err)
 				}
 			}
-			if lineErr != nil {
-				summary.BytesConsumed = counting.bytes
-				resume.LineNumber = lineNumber
-				resume.ByteOffset = nextByteOffset(fileStart, initialPending, counting.bytes, "")
-				resume.PendingLine = ""
-				return summary, resume, &LineError{Op: "read", LineNumber: lineNumber + 1, Err: lineErr}
-			}
 		}
 
 		if readErr != nil {
@@ -138,14 +146,8 @@ func ScanReaderFrom(
 				resume.PendingLine = ""
 				return summary, resume, &scanReadError{cause: readErr}
 			}
-			tail, hasTail, err := lineReader.Finalize()
-			if err != nil {
-				summary.BytesConsumed = counting.bytes
-				resume.LineNumber = lineNumber
-				resume.ByteOffset = nextByteOffset(fileStart, initialPending, counting.bytes, "")
-				resume.PendingLine = ""
-				return summary, resume, &LineError{Op: "finalize", LineNumber: lineNumber + 1, Err: err}
-			}
+			tail, hasTail := lineReader.FinalizeLines()
+			state.DiscardingLine = lineReader.Discarding()
 			summary.BytesConsumed = counting.bytes - int64(len(tail))
 			summary.IncompleteTail = hasTail
 			summary.IncompleteTailBytes = len(tail)
@@ -179,8 +181,8 @@ func pendingTail(lineReader *LineReader) string {
 	if lineReader.BufferedContentLen() == 0 {
 		return ""
 	}
-	tail, hasTail, err := lineReader.Finalize()
-	if err != nil || !hasTail {
+	tail, hasTail := lineReader.FinalizeLines()
+	if !hasTail {
 		return ""
 	}
 	return tail

@@ -2,6 +2,7 @@ package detection
 
 import (
 	"errors"
+	"time"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/parser"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/session"
@@ -56,8 +57,10 @@ type EncounterContext struct {
 
 // DamageHit summarizes one relevant incoming damage event during ranking.
 type DamageHit struct {
-	LineNumber        int
-	Timestamp         string
+	LineNumber int
+	Timestamp  string
+	// At is the parsed log time of Timestamp; zero when it does not parse.
+	At                time.Time
 	EventType         string
 	SourceGUID        string
 	SourceName        string

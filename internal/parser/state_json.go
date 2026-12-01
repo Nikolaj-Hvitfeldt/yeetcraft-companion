@@ -6,13 +6,16 @@ import (
 )
 
 type parserStateJSON struct {
-	Format              int `json:"format"`
-	FormatVersion       int `json:"formatVersion"`
-	VersionHeaders      int `json:"versionHeaders"`
-	SupportedHeaders    int `json:"supportedHeaders"`
-	UnsupportedHeaders  int `json:"unsupportedHeaders"`
-	UnsupportedProjects int `json:"unsupportedProjects"`
-	MalformedHeaders    int `json:"malformedHeaders"`
+	Format              int  `json:"format"`
+	FormatVersion       int  `json:"formatVersion"`
+	VersionHeaders      int  `json:"versionHeaders"`
+	SupportedHeaders    int  `json:"supportedHeaders"`
+	UnsupportedHeaders  int  `json:"unsupportedHeaders"`
+	UnsupportedProjects int  `json:"unsupportedProjects"`
+	MalformedHeaders    int  `json:"malformedHeaders"`
+	MalformedLines      int  `json:"malformedLines,omitempty"`
+	OversizedLines      int  `json:"oversizedLines,omitempty"`
+	DiscardingLine      bool `json:"discardingLine,omitempty"`
 }
 
 // EncodeParserState serializes parser quarantine state for SQLite resume.
@@ -28,6 +31,9 @@ func EncodeParserState(state *ParserState) (string, error) {
 		UnsupportedHeaders:  state.UnsupportedHeaders,
 		UnsupportedProjects: state.UnsupportedProjects,
 		MalformedHeaders:    state.MalformedHeaders,
+		MalformedLines:      state.MalformedLines,
+		OversizedLines:      state.OversizedLines,
+		DiscardingLine:      state.DiscardingLine,
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode parser state: %w", err)
@@ -52,5 +58,8 @@ func DecodeParserState(raw string) (*ParserState, error) {
 		UnsupportedHeaders:  dto.UnsupportedHeaders,
 		UnsupportedProjects: dto.UnsupportedProjects,
 		MalformedHeaders:    dto.MalformedHeaders,
+		MalformedLines:      dto.MalformedLines,
+		OversizedLines:      dto.OversizedLines,
+		DiscardingLine:      dto.DiscardingLine,
 	}, nil
 }

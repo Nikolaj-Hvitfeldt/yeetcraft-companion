@@ -49,14 +49,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("logprobe", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: logprobe --file <path> [--deaths] [--track-guid <Player-GUID> ...] [--track-all-diagnostic]")
-		fmt.Fprintln(stderr, "Reads a combat log and prints privacy-safe parser counts.")
-		fmt.Fprintln(stderr, "With --deaths, also prints tracked player death candidates.")
+		fmt.Fprintln(stderr, "Usage: logprobe --file <path> [--deaths] [--track-guid <Player-GUID> ...] [--track-all-diagnostic] [--show-guids]")
+		fmt.Fprintln(stderr, "Reads a combat log and prints parser counts.")
+		fmt.Fprintln(stderr, "With --deaths, also prints tracked player death candidates with their raw log")
+		fmt.Fprintln(stderr, "timestamps. Victim GUIDs are redacted unless --show-guids is given; do not share")
+		fmt.Fprintln(stderr, "output made with --show-guids, it identifies characters.")
 		fmt.Fprintln(stderr, "Death detection requires --track-guid or --track-all-diagnostic.")
 	}
 	filePath := flags.String("file", "", "combat-log file to read")
 	reportDeaths := flags.Bool("deaths", false, "report player death candidates")
 	trackAllDiagnostic := flags.Bool("track-all-diagnostic", false, "diagnostic-only: track every player death")
+	showGUIDs := flags.Bool("show-guids", false, "print full victim GUIDs in the death report (identifies characters)")
 	var trackGUIDs []string
 	flags.Func("track-guid", "limit death detection to a player GUID (repeatable)", func(value string) error {
 		if value == "" {
@@ -180,7 +183,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "incomplete_trailing_bytes: %d\n", summary.IncompleteTailBytes)
 	fmt.Fprintf(stdout, "format_state: %s\n", state.Format)
 	if deathTracker != nil {
-		printDeathSummary(stdout, deathTracker.Deaths())
+		printDeathSummary(stdout, deathTracker.Deaths(), *showGUIDs)
 	}
 
 	if state.Format != parser.FormatStateSupportedV22 {

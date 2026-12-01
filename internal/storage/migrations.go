@@ -8,7 +8,7 @@ import (
 )
 
 // currentSchemaVersion is the newest local schema this build understands.
-const currentSchemaVersion = 3
+const currentSchemaVersion = 4
 
 // migration upgrades the schema from version-1 to version inside one transaction.
 type migration struct {
@@ -20,6 +20,14 @@ var migrations = []migration{
 	{version: 1, apply: execStatements(v1Statements)},
 	{version: 2, apply: migrateV2UploadOutbox},
 	{version: 3, apply: execStatements(v3Statements)},
+	{version: 4, apply: execStatements(v4Statements)},
+}
+
+// v4Statements persist the combat-log head fingerprint with the file offset,
+// so a log rewritten in place while the companion was stopped is detected on
+// restart (empty until the head window has been filled once).
+var v4Statements = []string{
+	`ALTER TABLE files ADD COLUMN head_fingerprint TEXT NOT NULL DEFAULT ''`,
 }
 
 // v3Statements add Phase 5 local review:

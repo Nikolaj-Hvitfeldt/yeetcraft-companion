@@ -40,6 +40,15 @@ type ParserState struct {
 	UnsupportedHeaders  int
 	UnsupportedProjects int
 	MalformedHeaders    int
+
+	// MalformedLines counts complete lines that parsed as KindMalformed.
+	MalformedLines int
+	// OversizedLines counts lines longer than the maximum line size that were
+	// skipped up to their terminator instead of stopping capture.
+	OversizedLines int
+	// DiscardingLine is line-framing state: input ended inside an oversized
+	// line, so the next read skips to the next '\n' before parsing again.
+	DiscardingLine bool
 }
 
 func IsVersionHeader(fields []string) bool {
