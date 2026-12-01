@@ -18,7 +18,7 @@ import (
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/uploader"
 )
 
-const testCompanionKey = "cli-test-companion-key-91c2"
+const testCompanionKey = "cli-test-companion-key-91c2-0123456789abcdef"
 
 // fakeIngest acknowledges every valid request as accepted unless failing.
 type fakeIngest struct {

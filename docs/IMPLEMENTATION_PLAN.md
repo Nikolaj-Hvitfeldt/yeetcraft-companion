@@ -860,9 +860,12 @@ tested against an `httptest` mock of the contract, with every request validated
 against the canonical schemas.** Design, test evidence, and the remaining
 real end-to-end steps: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
 
-Exit criterion still open: offline / cold-start / restart delivery proven
-against the real Yeetcraft Phase 3 handler and PostgreSQL (needs the deployed
-route, `characters.guid` mappings, and dungeon/season mappings).
+**Local end-to-end run (2026-12-01):** against Yeetcraft PR #8 on a local
+PostgreSQL `_test` database, first upload, duplicate resend, offline then
+retry, wrong-key pause, replay after commit, both 409s, 429 `Retry-After`, and
+quarantine resolution all behaved per the contract with totals counted once.
+Remaining: the deployed Render backend with production mappings and a
+measured cold start.
 
 ### 8.7 Phases 5–8
 

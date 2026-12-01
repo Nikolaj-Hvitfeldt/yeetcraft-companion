@@ -15,7 +15,7 @@ func lookupFrom(values map[string]string) func(string) (string, bool) {
 }
 
 func TestLoadUpload(t *testing.T) {
-	const key = "test-companion-key-value"
+	const key = "test-companion-key-value-0123456789abcdef"
 	files := func(name string) ([]byte, error) {
 		switch name {
 		case "key.txt":
@@ -47,6 +47,7 @@ func TestLoadUpload(t *testing.T) {
 		{name: "control character in env key", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY": "abc\x00def"}, wantErr: ErrUploadCredentialInvalid},
 		{name: "embedded newline in env key", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY": "abc\ndef"}, wantErr: ErrUploadCredentialInvalid},
 		{name: "space in env key", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY": "abc def"}, wantErr: ErrUploadCredentialInvalid},
+		{name: "key shorter than server minimum", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY": "short-key-31-characters-xxxxxxx"}, wantErr: ErrUploadCredentialInvalid},
 		{name: "non-ascii in file key", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY_FILE": "unicode.txt"}, wantErr: ErrUploadCredentialInvalid},
 	}
 	for _, tt := range tests {

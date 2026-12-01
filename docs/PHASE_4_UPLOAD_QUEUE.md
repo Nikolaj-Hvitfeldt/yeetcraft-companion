@@ -1,8 +1,10 @@
 # Phase 4 — upload queue (companion side)
 
 > **Status:** implemented on branch `claude/phase-4-uploader-805a01`; tested
-> against an `httptest` mock of the contract. **Not yet run end to end against a
-> real Yeetcraft Phase 3 ingest endpoint** (see [What is left](#what-is-left-for-real-end-to-end)).
+> against an `httptest` mock of the contract and, on 2026-12-01, **end to end
+> against the Yeetcraft Phase 3 backend (Yeetcraft PR #8, head `4c4e1ac`) on a
+> local PostgreSQL `_test` database** (see [Local end-to-end run](#local-end-to-end-run-against-yeetcraft-pr-8)).
+> Not yet run against a deployed (Render) backend.
 
 This is a design and evidence note, not a contract. The wire contract is
 [`../yeetcraft/contracts/companion/v1/CONTRACT.md`](../../yeetcraft/contracts/companion/v1/CONTRACT.md)
@@ -126,8 +128,10 @@ clears the pause **without resetting attempt history**.
   is a configuration error (exit 2) before any file is written. The browser
   `YEETCRAFT_API_KEY` / `API_KEY` is never read.
 - The key must be printable ASCII without spaces (it travels in an HTTP
-  header); anything else is a configuration error at startup instead of an
-  endless retry.
+  header) and at least 32 characters (the Yeetcraft server refuses to enable
+  ingest with a shorter `COMPANION_API_KEY`, so a shorter key can never
+  authenticate); anything else is a configuration error at startup instead of
+  an endless retry.
 - The base URL must be `https` (plain `http` only for loopback) and may not
   contain credentials, a query (even an empty `?`), or a fragment. Redirects are not followed
   (Go would forward the custom `X-API-Key` header).
@@ -200,27 +204,57 @@ response is validated against the canonical JSON Schemas**.
 | v1 → v2 migration, outbox atomic with capture, transitions | `internal/storage/uploads_test.go` |
 | CLI: capture uploads, status separates capture/sync, offline then `retry`, fail-closed config, key never printed | `cmd/yeetcraft-companion/upload_test.go` |
 
+## Local end-to-end run against Yeetcraft PR #8
+
+Run on 2026-12-01 against Yeetcraft PR #8 (`claude/phase-3-ingest-backend-af78a9`,
+head `4c4e1ac`): the real server bound to `127.0.0.1`, a freshly prepared and
+seeded PostgreSQL `_test` database in the testdb container, and a random
+64-character `COMPANION_API_KEY`. The companion ran as the real CLI over a
+synthetic combat log (seeded map 9001, season 2025, seeded GUIDs).
+
+| Scenario | Result |
+| -------- | ------ |
+| First upload (`--once`): two tracked deaths plus one GUID unknown to the server; one untracked GUID in the log | 2 `accepted`, 1 `needs_review` / `unknown_character` (quarantined); the untracked death never left the machine. Seb and Martin Alpha deaths +1 each, cell revisions +1 once. Boss death carried `encounterId`, trash death `null`. |
+| Resend from a second installation (fresh companion DB, same log) | 2 `duplicate`, totals and revisions unchanged |
+| Server stopped, new death captured, server restarted, `retry` | Capture succeeded offline (`network_error`, 1 pending, batch awaiting retry); `retry` delivered the **same batchId** on attempt 2 exactly once; a second `retry` sent nothing |
+| Wrong key (64 chars) | `401 invalid_api_key` → uploader paused, `status` showed the pause; `retry` with the right key delivered the same batch once |
+| Crash after server commit (live `e2e` test) | Resend after the lease was answered as `replayed`; totals counted once |
+| Same `batchId`, different body | `409 batch_conflict` |
+| Known `clientEventId`, changed encounter | `409 event_id_conflict`, nothing written |
+| Rate limit | `429 rate_limit_exceeded` with `Retry-After`; next attempt scheduled exactly at `Retry-After` |
+| Server-side GUID mapping, then `requeue --state needs_review` | Re-evaluated and `accepted`; review item `resolved` |
+| Credential exposure | Neither key appeared in the server log or companion output |
+
+Contract alignment checked against PR #8: route, `X-API-Key`, error envelope
+`{error:{code,message,retryable}}`, HTTP status per code, per-event outcomes and
+codes, replay / `batch_conflict` / `event_id_conflict`, and 429 `Retry-After`
+all match the frozen contract and the companion. PR #8 additionally requires a
+`COMPANION_API_KEY` of at least 32 characters; the companion now enforces the
+same minimum at startup.
+
+The live scenarios that the CLI cannot trigger directly are in
+`internal/uploader/live_e2e_test.go` (build tag `e2e`, never part of
+`go test ./...`). They refuse non-loopback URLs and write to the server's
+database, so use a disposable prepared `_test` database:
+
+```bash
+YEETCRAFT_E2E_BASE_URL=http://127.0.0.1:18080 \
+YEETCRAFT_E2E_API_KEY_FILE=/path/to/companion-key.txt \
+go test -tags e2e -run TestLive -v ./internal/uploader/
+```
+
 ## What is left for real end to end
 
-These need the Yeetcraft Phase 3 backend and cannot be closed from this
-repository alone:
-
-1. **Deployed route.** Run against a local Yeetcraft backend
-   (`YEETCRAFT_API_BASE_URL=http://localhost:8080`) with `COMPANION_API_KEY` set
-   on both sides, then against the Render deployment. Until the route exists,
-   the companion gets 404 and keeps retrying with backoff.
-2. **Character GUID mapping.** Every death is `needs_review` /
-   `unknown_character` until Yeetcraft has `characters.guid` populated for the
-   tracked characters. After mapping, run `requeue --state needs_review`.
-3. **Dungeon and season mapping.** `dungeons.challenge_map_id` and season
-   `starts_at`/`ends_at` must cover the captured runs, or events come back
-   `unmapped_challenge_map` / `season_needs_review`.
-4. **Server-side idempotency proof.** Repeat the timeout-after-commit and
-   crash scenarios against the real handler and PostgreSQL (`_test`
-   database): duplicate batches must not change totals.
-5. **Cold start.** Measure a real Render cold start; adjust the 90 s timeout if
+1. **Deployed route.** Run against the Render deployment with
+   `COMPANION_API_KEY` (≥ 32 characters) set on both sides. Until the route is
+   deployed, the companion gets 404 and keeps retrying with backoff.
+2. **Production mappings.** Real `characters.guid`, `dungeons.challenge_map_id`,
+   and season `starts_at`/`ends_at` must cover the captured runs, or events
+   come back `needs_review`. After mapping, run `requeue --state needs_review`
+   (verified locally above).
+3. **Cold start.** Measure a real Render cold start; adjust the 90 s timeout if
    it is too short.
-6. **Real logs.** Capture a real session with upload enabled and compare
+4. **Real logs.** Capture a real session with upload enabled and compare
    Yeetcraft totals with the local `status` counts.
 
 ## Follow-ups and open questions

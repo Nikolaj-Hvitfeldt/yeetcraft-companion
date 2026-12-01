@@ -25,6 +25,11 @@ var ErrUploadCredentialFile = errors.New("upload credential file unusable")
 // Failing at load time beats retrying a request net/http will always refuse.
 var ErrUploadCredentialInvalid = errors.New("upload credential contains invalid characters")
 
+// MinAPIKeyLength is the shortest companion key the Yeetcraft server accepts
+// (it refuses to enable ingest with a shorter COMPANION_API_KEY), so a shorter
+// local key can never authenticate. Generate one with `openssl rand -hex 32`.
+const MinAPIKeyLength = 32
+
 // Secret holds a credential. Its String and GoString forms are redacted so it
 // cannot leak through fmt verbs, %v of a containing struct, or panics.
 type Secret string
@@ -81,6 +86,9 @@ func credentialConfig(baseURL, key, source string) (UploadConfig, error) {
 		if key[i] < 0x21 || key[i] > 0x7e {
 			return UploadConfig{}, fmt.Errorf("%w: check %s (printable ASCII without spaces only)", ErrUploadCredentialInvalid, source)
 		}
+	}
+	if len(key) < MinAPIKeyLength {
+		return UploadConfig{}, fmt.Errorf("%w: %s is shorter than %d characters", ErrUploadCredentialInvalid, source, MinAPIKeyLength)
 	}
 	return UploadConfig{Enabled: true, BaseURL: baseURL, APIKey: Secret(key)}, nil
 }
