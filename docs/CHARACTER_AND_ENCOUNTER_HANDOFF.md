@@ -5,14 +5,22 @@ future **Nemesis Boss** support.
 
 | Field | Value |
 | --- | --- |
-| Status | Phase 0 accepted; Phase 1 contract review is current |
+| Status | Historical: Phase 0 accepted; Phase 1 contract review was current |
 | Owner of canonical character/encounter data | Yeetcraft repository |
 | Owner of log parsing and local inference | `yeetcraft-companion` |
 | Last updated | 2026-09-18 |
 
+> **Historical snapshot (2026-09-18).** This document records the state at
+> the end of Phase 0 / Phase 1. Statements below such as "not implemented",
+> "stub", or "blocked on `characters.guid`" describe that date. Since then the
+> companion shipped Phases 2, 4, and 5, and Yeetcraft implemented
+> `characters.guid` and the v1 ingest route (Phase 3). For the current state
+> see [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) and
+> [YEETCRAFT_INTEGRATION.md](./YEETCRAFT_INTEGRATION.md).
+
 This document is not an API contract. The canonical companion contract lives in
 the Yeetcraft repository at `../yeetcraft/contracts/companion/v1/` (WP1–WP5
-reviewed, not implemented). Companion producer mapping:
+reviewed; implemented later in Yeetcraft Phase 3). Companion producer mapping:
 [`CONTRACT_V1_WP1_REVIEW.md`](./CONTRACT_V1_WP1_REVIEW.md).
 
 ---
@@ -119,7 +127,7 @@ configuration and private server population remain separate later tasks.
 
 **WP1 sequencing blocker:** v1 ingest is blocked until Yeetcraft implements
 nullable unique `characters.guid` per
-[`../yeetcraft/docs/CHARACTERS_AND_BOSS_NEMESIS.md`](../yeetcraft/docs/CHARACTERS_AND_BOSS_NEMESIS.md).
+[Yeetcraft `docs/CHARACTERS_AND_BOSS_NEMESIS.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/CHARACTERS_AND_BOSS_NEMESIS.md).
 This is recorded in the canonical contract; it is **not implemented** yet.
 
 ---

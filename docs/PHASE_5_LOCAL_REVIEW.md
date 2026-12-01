@@ -1,9 +1,9 @@
 # Phase 5 — local review (companion side)
 
-> **Status:** implemented on branch `claude/phase-5-companion-review-df6181`
-> (2026-12-01) and covered by unit and CLI tests. The website side of Phase 5
-> (death / yeet / ignored classification, corrections that preserve totals) is
-> Yeetcraft work and is not part of this branch.
+> **Status:** merged to `dev` (2026-12-01) and covered by unit and CLI tests.
+> The website side of Phase 5 (death / yeet / ignored classification,
+> corrections that preserve totals) is Yeetcraft work, merged in Yeetcraft
+> PR #9.
 
 Phase 5's exit criterion on the companion side is: **ambiguous events cannot
 silently disappear.** Every captured death ends in a state that `status` and
@@ -16,7 +16,7 @@ acknowledgement or an explicit, audited operator action.
 
 | Concern | Owner | Notes |
 | ------- | ----- | ----- |
-| `death` / `yeet` / `ignored` classification | **Yeetcraft website** ([ADR 001](../../yeetcraft/docs/adr/001-post-ingest-classification-and-corrections.md)) | The only classification authority. Corrections move one count and never raise total mistakes. |
+| `death` / `yeet` / `ignored` classification | **Yeetcraft website** ([ADR 001](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/adr/001-post-ingest-classification-and-corrections.md)) | The only classification authority. Corrections move one count and never raise total mistakes. |
 | What gets uploaded | Companion | Every death with a canonical ID uploads as a plain death: no `category` field, server default `death`. Never `yeet`, `ignored`, or `possible_yeet`. |
 | Server-side review (`needs_review` quarantine: unknown character, unmapped map, season) | Yeetcraft | The companion shows the code and lets you `requeue` after the mapping is fixed. |
 | Local review (held deaths, failed or quarantined uploads, local ignore) | Companion | Local state only. A local `ignore` means "do not send this"; it is not a website `ignored` classification. |

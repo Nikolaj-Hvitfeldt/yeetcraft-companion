@@ -28,11 +28,11 @@ Operational guide for AI coding assistants working in this repository.
 ## Contract ownership
 
 - The **canonical companion API contract** is owned by the Yeetcraft repository.
-- **Canonical location:** `../yeetcraft/contracts/companion/v1/` (draft — reviewed, not implemented as an API). Inspect before describing routes or tables as shipping.
-- This repository may later contain **generated code or test fixtures** derived from that contract. Those copies must **not** become an alternative source of truth. Do **not** copy the contract directory into this repository as an independently edited source.
+- **Canonical location:** `../yeetcraft/contracts/companion/v1/` in a sibling checkout ([on GitHub](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/tree/dev/contracts/companion/v1)). v1 is frozen and implemented by the Yeetcraft backend (Phase 3). Inspect it before describing routes or tables.
+- Contract tests read the canonical files at test time through `internal/contracttest` and verify them against [`testdata/contract/v1/CANONICAL_CHECKSUMS.sha256`](testdata/contract/v1/README.md). CI checks the contract out read-only at a pinned Yeetcraft commit. Do **not** copy the contract directory into this repository; any derived copy must never become an alternative source of truth.
 - Phase 2 file map: [`docs/PHASE_2_FILE_MAP.md`](docs/PHASE_2_FILE_MAP.md). Yeetcraft Phase 3 map: `../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md`.
 - Contract changes must be **coordinated explicitly** across both repositories.
-- Treat Yeetcraft `docs/API.md` as reference for the **existing** web API only — not as the companion upload spec.
+- Treat Yeetcraft `docs/API.md` as the reference for Yeetcraft's routes; the companion upload spec is `CONTRACT.md` above.
 
 ## Development behavior
 
@@ -44,14 +44,14 @@ Operational guide for AI coding assistants working in this repository.
 - Prefer the Go **standard library** until a feature truly needs a third-party dependency.
 - Do **not** add dependencies without a concrete need.
 - Do **not** create speculative abstractions for unimplemented features.
-- Do not add Wails, SQLite drivers, filesystem watchers, or non-stdlib HTTP clients until the relevant phase task approves them.
+- The only direct third-party dependency is the pure-Go SQLite driver `modernc.org/sqlite`. Do not add Wails, filesystem-watcher libraries (log reading polls), or non-stdlib HTTP clients until the relevant phase task approves them.
 
 ## Architecture constraints
 
 - Core parsing and domain logic must remain **testable without Wails or a GUI**.
 - UI code must **not** own parsing, persistence, or upload logic.
 - **SQLite** holds local companion state; it is not a replica of Yeetcraft's PostgreSQL database.
-- Upload behavior must eventually be **retryable and idempotent**.
+- Upload behavior is **retryable and idempotent** (persisted `batchId` and body, content-hashed event IDs); keep it that way.
 - Combat-log lines and API payloads are **untrusted input**.
 - **Unknown combat-log events** must not crash ingestion; skip or record safely.
 - **WoW addon** support is deferred until after the companion MVP works. Do not implement addon code unless a future task requests it.
@@ -64,7 +64,7 @@ Combat logs contain player names and other identifiable information.
 - Never commit credentials, access tokens, personal data, raw user combat logs, `.env` files, SQLite databases, diagnostics, or build output.
 - Test fixtures under `testdata/` must be **small, synthetic, and anonymized**. Do not copy complete production logs into `testdata/`.
 - Never include secrets in documentation, examples, test output, or error messages.
-- Upload code must send only data the user has **reviewed and confirmed** (once review exists).
+- Upload sends only structured death events for configured tracked characters, and only when the operator enables upload (`YEETCRAFT_API_BASE_URL`). Never raw log lines, names, realms, or untracked GUIDs.
 - Avoid printing full combat-log lines in production diagnostic paths.
 
 ## Testing expectations
@@ -73,8 +73,8 @@ Combat logs contain player names and other identifiable information.
 - Use **table-driven tests** for parser behavior where appropriate.
 - Add **regression tests** for fixed bugs where practical.
 - Test **failure paths and malformed input**, not only successful cases.
-- Place synthetic log snippets in `testdata/logs/` for parser tests (when parser exists).
-- Guard integration tests that hit the Yeetcraft API so CI does not call production without explicit credentials.
+- Place synthetic log snippets in `testdata/logs/synthetic/` (provenance in its `README.md`).
+- Guard integration tests that hit the Yeetcraft API so CI does not call production without explicit credentials (the live tests in `internal/uploader/live_e2e_test.go` use the `e2e` build tag and refuse non-loopback URLs).
 - Do not invent verified combat-log behavior; mark unknowns as assumptions until fixtures prove them.
 - Before finishing substantive Go changes, run on changed files where applicable:
   - `gofmt`
@@ -86,18 +86,21 @@ Combat logs contain player names and other identifiable information.
 ## Package layout
 
 ```text
-cmd/yeetcraft-companion/   CLI entrypoint (desktop shell may come later)
-internal/config/           Environment and paths
-internal/logwatcher/       Combat-log directory watching
+cmd/yeetcraft-companion/   Headless capture CLI plus status/retry/requeue/ignore/restore/review commands (Wails shell is Phase 6)
+cmd/logprobe/              Privacy-safe diagnostic CLI for reading a combat log
+internal/config/           Environment lookup: tracked GUIDs, log timezone, upload settings
+internal/logwatcher/       Polling combat-log reader: offsets, truncation/replacement, following newer WoWCombatLog*.txt
 internal/parser/           Streaming V22 parsing and selected typed payloads
-internal/detection/        Death-candidate detection, recent-damage tracking, later classification support (planned; not implemented)
-internal/session/          Active M+ session state
-internal/storage/          Local persistence (SQLite planned)
-internal/uploader/         Yeetcraft HTTP client
+internal/detection/        Run and encounter context, recent-damage buffers, death candidates with ranked causes
+internal/session/          Run state machine and contract clientRunId/clientEventId recipes
+internal/storage/          Local SQLite persistence, upload outbox, review audit log
+internal/uploader/         Yeetcraft HTTP client and outbox worker
 internal/contracttest/     Test-only access to the canonical contract (checksum-verified)
 internal/review/           Local review hints: cause confidence, possible_yeet, reason text (Phase 5)
-testdata/logs/             Synthetic fixtures
-docs/                      Plans and integration notes
+testdata/logs/synthetic/   Synthetic log fixtures
+testdata/contract/v1/      Recorded canonical contract checksums (no contract copies)
+scripts/                   verify.ps1 (gofmt, test, vet) and the checksum check
+docs/                      Plans, phase notes, and integration notes
 ```
 
 ## Documentation
@@ -112,9 +115,10 @@ docs/                      Plans and integration notes
 
 Follow [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md). **Phase 0
 was accepted for MVP progression on 2026-09-18. Phase 1 contract review merged.
-Phase 2 headless capture is merged to `dev`. Phase 4 companion upload queue is
-merged to `dev` and verified locally against Yeetcraft PR #8. Phase 5 companion
-local review is implemented on `claude/phase-5-companion-review-df6181`.**
+Phases 2, 4, and 5 (companion side) are merged to `dev`, followed by the
+2026-12 review fixes ([docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md)).
+The uploader was verified locally against Yeetcraft's Phase 3 ingest (Yeetcraft
+PR #8). Phase 6 (Wails) has not started.**
 
 - Phase 2 delivers CLI-first headless capture (`cmd/yeetcraft-companion`), SQLite
   persistence, log watching, contract IDs, and fail-closed config. **No HTTP
@@ -130,8 +134,10 @@ local review is implemented on `claude/phase-5-companion-review-df6181`.**
   Local hints never change the upload payload; the Yeetcraft website is the
   only classification authority.
 - Phase 3 (Yeetcraft ingest) and Phase 5 website classification are
-  Yeetcraft-side work. Phase 6+ remain deferred per the implementation plan
-  unless explicitly scoped.
+  Yeetcraft-side work, merged to Yeetcraft `dev`. Phase 6+ remain deferred per
+  the implementation plan unless explicitly scoped.
+- Operating rule: each tracked character belongs in exactly one installation's
+  `YEETCRAFT_TRACKED_GUIDS` ([why](docs/YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character)).
 - Wails is Phase 6. Do not treat desktop-shell timing as an open Phase 1/2 decision.
 
 ## Definition of done
@@ -151,8 +157,8 @@ Before marking a task complete:
 Do not guess locked protocol in production code. Remaining items are evidence
 or packaging, not a second ingest spec:
 
-- Canonical ingest contract: `../yeetcraft/contracts/companion/v1/` (draft —
-  reviewed, not implemented).
+- Canonical ingest contract: `../yeetcraft/contracts/companion/v1/` (v1,
+  frozen, implemented by Yeetcraft).
 - Combat-log evidence backlog (timestamp envelope, `UNIT_DIED` suffix,
   abandonment): [`docs/COMBAT_LOG_CAPABILITIES.md`](docs/COMBAT_LOG_CAPABILITIES.md).
   `yeet` / `ignored` are website post-ingest classifications, not combat-log

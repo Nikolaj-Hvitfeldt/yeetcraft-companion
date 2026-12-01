@@ -1,13 +1,13 @@
 # Phase 4 — upload queue (companion side)
 
-> **Status:** implemented on branch `claude/phase-4-uploader-805a01`; tested
+> **Status:** merged to `dev`; tested
 > against an `httptest` mock of the contract and, on 2026-12-01, **end to end
 > against the Yeetcraft Phase 3 backend (Yeetcraft PR #8, head `4c4e1ac`) on a
 > local PostgreSQL `_test` database** (see [Local end-to-end run](#local-end-to-end-run-against-yeetcraft-pr-8)).
 > Not yet run against a deployed (Render) backend.
 
 This is a design and evidence note, not a contract. The wire contract is
-[`../yeetcraft/contracts/companion/v1/CONTRACT.md`](../../yeetcraft/contracts/companion/v1/CONTRACT.md)
+[Yeetcraft `contracts/companion/v1/CONTRACT.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/contracts/companion/v1/CONTRACT.md)
 (Yeetcraft-owned). Retry rules follow
 [IMPLEMENTATION_PLAN.md §5.3](./IMPLEMENTATION_PLAN.md#53-acknowledgement-and-retry-frozen-uploader-is-phase-4)
 and [§7](./IMPLEMENTATION_PLAN.md#7-reliability-and-operational-behavior).
@@ -313,20 +313,16 @@ go test -tags e2e -run TestLive -v ./internal/uploader/
 
 ## Follow-ups and open questions
 
-- **Yeetcraft (separate task):** `CHECKSUMS.sha256` records
-  `examples/error/invalid-json.txt` hashed from a CRLF working tree, but the
-  committed blob is LF (`.gitattributes` has no `*.txt eol=lf`). Linux
-  checkouts therefore hash differently. `internal/contracttest` tolerates a
-  line-ending-only difference (content changes still fail). Fix upstream by
-  adding `*.txt text eol=lf` and regenerating checksums on LF.
+- **Fixed upstream:** Yeetcraft#14 added `contracts/** text eol=lf` and
+  regenerated `CHECKSUMS.sha256` on LF, and the companion re-recorded the
+  checksums. `internal/contracttest` still tolerates a line-ending-only
+  difference for `examples/error/invalid-json.txt` (content changes still
+  fail); removing that tolerance is a code follow-up.
 - **Season hint:** the companion never sends `run.seasonId`. Server-side
   timestamp resolution is authoritative; a hint can be added once the
   companion can read Yeetcraft season IDs.
 - **Credential storage:** environment variable or local file for the headless
   phase; Windows Credential Manager with the Wails shell (Phase 6).
-- **Bisecting 409s:** an `event_id_conflict` moves the whole batch to
-  `needs_review`, including innocent members. `requeue` sends them again in a
-  new batch; automatic isolation of the conflicting event is not implemented.
 - **Encounter after restart:** capture restores the active run after a
   restart but not an active boss encounter, so a death right after a restart
   mid-boss is recorded as trash. That is a Phase 2 capture limitation; the
