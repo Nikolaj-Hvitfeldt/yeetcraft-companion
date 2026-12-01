@@ -79,7 +79,11 @@ func ValidateSetup(in SetupInput, haveStoredKey bool, existing *Settings) (Setti
 	case err != nil:
 		add(FieldLogPath, "This folder does not exist or cannot be read.")
 	case info.IsDir():
-		out.LogsDir = logPath
+		dir, ok := resolveLogsDir(logPath)
+		if !ok {
+			add(FieldLogPath, "No WoWCombatLog*.txt here, and this is not a Logs folder. Choose …\\World of Warcraft\\_retail_\\Logs.")
+		}
+		out.LogsDir = dir
 	case logwatcher.IsCombatLogName(filepath.Base(logPath)):
 		out.LogsDir = filepath.Dir(logPath)
 	default:
@@ -163,6 +167,23 @@ func ValidateSetup(in SetupInput, haveStoredKey bool, existing *Settings) (Setti
 		return Settings{}, "", errs
 	}
 	return out, newKey, nil
+}
+
+// resolveLogsDir accepts a folder that already holds a combat log or is named
+// Logs (WoW may not have written one yet). A WoW install or _retail_ folder
+// resolves to its Logs subfolder, so picking one level too high still works.
+// Anything else is refused instead of waiting forever for a log.
+func resolveLogsDir(dir string) (string, bool) {
+	if _, _, ok := newestCombatLog(dir); ok || strings.EqualFold(filepath.Base(dir), "Logs") {
+		return dir, true
+	}
+	for _, sub := range []string{"Logs", filepath.Join("_retail_", "Logs")} {
+		candidate := filepath.Join(dir, sub)
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate, true
+		}
+	}
+	return dir, false
 }
 
 func cleanPath(p string) string {

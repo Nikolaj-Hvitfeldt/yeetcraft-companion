@@ -74,6 +74,11 @@ type Service struct {
 	settings        *Settings
 	settingsWarning string
 	rt              runtimeState
+
+	// hintMu guards the cached hint counts (see hintCounts).
+	hintMu            sync.Mutex
+	hintToken         string
+	hintLow, hintYeet int
 }
 
 // New creates a service; call Open before use.
@@ -147,6 +152,9 @@ func (s *Service) Close() error {
 	return s.db.Close()
 }
 
+// DataDir is the app-data folder (known without opening the database).
+func (s *Service) DataDir() string { return s.opts.Paths.Dir }
+
 // NeedsSetup reports whether first-run setup has not been completed.
 func (s *Service) NeedsSetup() bool {
 	s.mu.Lock()
@@ -218,7 +226,7 @@ func (s *Service) Configure(ctx context.Context, in SetupInput) ConfigureResult 
 	s.lifeMu.Lock()
 	defer s.lifeMu.Unlock()
 
-	_, haveKey, credErr := s.opts.Credentials.Load()
+	oldKey, haveKey, credErr := s.opts.Credentials.Load()
 	if credErr != nil {
 		haveKey = false
 	}
@@ -235,7 +243,20 @@ func (s *Service) Configure(ctx context.Context, in SetupInput) ConfigureResult 
 	}
 	if err := SaveSettings(s.opts.Paths.Config, settings); err != nil {
 		s.log.Error("save settings", "error", err.Error())
-		return ConfigureResult{Errors: []FieldError{{Field: FieldLogPath, Message: "Could not save settings: " + err.Error()}}}
+		// Keep the key and settings consistent: nothing was saved, so put
+		// the previous key back.
+		if key != "" {
+			var rerr error
+			if haveKey {
+				rerr = s.opts.Credentials.Save(oldKey)
+			} else {
+				rerr = s.opts.Credentials.Delete()
+			}
+			if rerr != nil {
+				s.log.Error("restore previous companion key", "error", rerr.Error())
+			}
+		}
+		return ConfigureResult{Errors: []FieldError{{Field: FieldLogPath, Message: "Could not save settings (nothing was changed): " + err.Error()}}}
 	}
 
 	s.stopLocked()
@@ -308,12 +329,17 @@ func (s *Service) RetryNow(ctx context.Context) (RetryResult, error) {
 	}
 	s.log.Info("retry now", "due", due)
 	settings := s.Settings()
+	s.mu.Lock()
+	uploadErr := s.rt.UploadErr
+	s.mu.Unlock()
 	res := RetryResult{Due: due}
 	switch {
 	case settings == nil || !settings.UploadEnabled():
 		res.Message = "Upload is off; nothing was sent."
 	case settings.Paused:
 		res.Message = fmt.Sprintf("%d uploads are due; resume monitoring to send them.", due)
+	case uploadErr != "":
+		res.Message = fmt.Sprintf("Nothing was sent: %s Fix it in Settings; %d uploads are waiting safely.", uploadErr, due)
 	default:
 		select {
 		case s.wake <- struct{}{}:
@@ -565,7 +591,8 @@ func (s *Service) Status(ctx context.Context) (StatusView, error) {
 	if err != nil {
 		return StatusView{}, err
 	}
-	hintItems, err := s.db.ListReviewItems(ctx, storage.ReviewFilter{Dispositions: review.HintDispositions})
+	summary := review.Summarize(counts, nil)
+	summary.LowConfidence, summary.PossibleYeet, err = s.hintCounts(ctx)
 	if err != nil {
 		return StatusView{}, err
 	}
@@ -575,7 +602,7 @@ func (s *Service) Status(ctx context.Context) (StatusView, error) {
 		Paused:     rt.Paused,
 		WebsiteURL: settings.WebsiteURL,
 		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
-		Review:     buildReviewSummary(review.Summarize(counts, hintItems)),
+		Review:     buildReviewSummary(summary),
 	}
 	view.Capture = CaptureView{
 		Health:      mapCapture(rt, settings.LogsDir, cs),
@@ -596,6 +623,29 @@ func (s *Service) Status(ctx context.Context) (StatusView, error) {
 	}
 	view.Sync = buildSyncView(mapSync(rt, settings.UploadEnabled(), us), endpoint, us)
 	return view, nil
+}
+
+// hintCounts returns the local hint counts (low confidence, possible yeet).
+// They need every hint-eligible event with its causes, and Status runs every
+// few seconds from the UI and the tray, so the result is cached until
+// storage.ReviewChangeToken changes.
+func (s *Service) hintCounts(ctx context.Context) (low, yeet int, err error) {
+	token, err := s.db.ReviewChangeToken(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.hintMu.Lock()
+	defer s.hintMu.Unlock()
+	if s.hintToken == token && token != "" {
+		return s.hintLow, s.hintYeet, nil
+	}
+	items, err := s.db.ListReviewItems(ctx, storage.ReviewFilter{Dispositions: review.HintDispositions})
+	if err != nil {
+		return 0, 0, err
+	}
+	sum := review.Summarize(nil, items)
+	s.hintToken, s.hintLow, s.hintYeet = token, sum.LowConfidence, sum.PossibleYeet
+	return s.hintLow, s.hintYeet, nil
 }
 
 func (s *Service) fillCaptureDetail(ctx context.Context, v *CaptureView) error {

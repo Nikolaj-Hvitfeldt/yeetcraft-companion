@@ -302,7 +302,9 @@ async function renderReview() {
               "tr",
               { class: it.id === reviewDetailId ? "selected" : "", dataset: { id: String(it.id) }, onclick: (ev) => (ev.target.type !== "checkbox" ? showDetail(it.id) : null) },
               h("td", {}, h("input", { type: "checkbox", checked: reviewSelected.has(it.id), onchange: (ev) => (ev.target.checked ? reviewSelected.add(it.id) : reviewSelected.delete(it.id), renderReview()) })),
-              h("td", {}, h("button", { class: "link id", title: "Show details", onclick: () => showDetail(it.id) }, `#${it.id}`)),
+              // The click bubbles to the row's handler; the button makes the
+              // row reachable by keyboard and accessibility tools.
+              h("td", {}, h("button", { type: "button", class: "link id", title: "Show details" }, `#${it.id}`)),
               h("td", {}, h("span", { class: `pill state-${it.state}` }, it.state)),
               h("td", { class: "mono" }, it.code || "–"),
               h("td", {}, shortTime(it.diedAt)),

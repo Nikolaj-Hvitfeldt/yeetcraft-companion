@@ -140,3 +140,36 @@ func TestPruneAcknowledgedKeepsActiveRun(t *testing.T) {
 		t.Fatalf("active run lost: %v", err)
 	}
 }
+
+// The review change token moves whenever hint inputs change.
+func TestReviewChangeTokenTracksChanges(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	token := func() string {
+		t.Helper()
+		s, err := db.ReviewChangeToken(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	empty := token()
+	id := mustClientEventID(t, "2026-02-10T18:45:12.123456789Z", 0)
+	if err := db.Commit(ctx, CommitInput{Run: testRunInput(), Events: []EventInput{testEventInput(id, "2026-02-10T18:45:12.123456789Z", 0)}, File: testFileState(1)}); err != nil {
+		t.Fatal(err)
+	}
+	afterCommit := token()
+	if afterCommit == empty || token() != afterCommit {
+		t.Fatalf("token should change on commit and be stable otherwise: %q %q", empty, afterCommit)
+	}
+	if _, err := db.SQL().Exec(`UPDATE uploads SET state = 'needs_review' WHERE client_event_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.IgnoreUpload(ctx, time.Now().Add(time.Second), id, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if token() == afterCommit {
+		t.Fatal("token should change after an audited review action")
+	}
+}

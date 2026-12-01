@@ -5,7 +5,8 @@ Unicode true
 ##
 ## Customised from the Wails v2 template:
 ##   * Per-user install (no administrator rights, no UAC prompt) into
-##     %LOCALAPPDATA%\Programs\Yeetcraft Companion.
+##     %LOCALAPPDATA%\Programs\Yeetcraft Companion. No directory page, and
+##     uninstall deletes only the files it installed (never RMDir /r).
 ##   * A running companion is asked to quit cleanly (`--quit`) before files
 ##     are replaced or removed; closing its window only hides it to the tray.
 ##   * Data policy: the program folder is the only thing an install, upgrade,
@@ -58,7 +59,9 @@ ManifestDPIAware true
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${INFO_PRODUCTNAME}"
 
 !insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_DIRECTORY
+# No directory page: the program always goes to its own per-user folder, and
+# uninstall deletes only the files it installed, so it can never empty a
+# folder the user chose for something else.
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -82,7 +85,11 @@ Var DeleteData
 !macro StopRunningCompanion
     ${If} ${FileExists} "$INSTDIR\${PRODUCT_EXECUTABLE}"
         DetailPrint "Asking a running ${INFO_PRODUCTNAME} to quit"
-        ExecWait '"$INSTDIR\${PRODUCT_EXECUTABLE}" --quit'
+        ExecWait '"$INSTDIR\${PRODUCT_EXECUTABLE}" --quit' $0
+        ${If} $0 != 0
+            MessageBox MB_OK|MB_ICONSTOP "${INFO_PRODUCTNAME} is still running and did not close. Quit it from its tray icon, then run this again." /SD IDOK
+            Abort
+        ${EndIf}
     ${EndIf}
 !macroend
 
@@ -134,9 +141,8 @@ Section "uninstall"
     !insertmacro wails.setShellContext
     !insertmacro StopRunningCompanion
 
-    RMDir /r "$AppData\${PRODUCT_EXECUTABLE}" # WebView2 data path of the Wails default (unused; data lives in DATA_DIR)
-
-    RMDir /r $INSTDIR
+    # Remove only what the installer put there, never the folder recursively.
+    Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
 
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
@@ -152,4 +158,5 @@ Section "uninstall"
     ${EndIf}
 
     !insertmacro wails.deleteUninstaller
+    RMDir $INSTDIR # removed only when empty
 SectionEnd

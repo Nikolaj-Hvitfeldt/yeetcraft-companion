@@ -121,11 +121,14 @@ and writes `SHA256SUMS.txt` (LF, `sha256sum -c` compatible).
 - **Installer.** Per-user (no administrator, no UAC prompt) into
   `%LOCALAPPDATA%\Programs\Yeetcraft Companion`, Start-menu and desktop
   shortcuts, "Start Yeetcraft Companion" on the finish page, uninstall entry
-  under HKCU. Install and uninstall first run `yeetcraft-companion-desktop.exe
-  --quit`, which asks a running copy to close its database and exit (closing
-  the window would only hide it).
-- **Uninstall data policy.** Uninstall removes the program folder and
-  shortcuts only. A page explains where the data lives; the user can tick
+  under HKCU. There is no directory page. Install and uninstall first run
+  `yeetcraft-companion-desktop.exe --quit`, which asks a running copy to
+  close its database and exit (closing the window would only hide it); if it
+  does not exit within 20 s the installer stops with a message instead of
+  overwriting a locked file.
+- **Uninstall data policy.** Uninstall deletes only the files it installed
+  (executable, uninstaller, shortcuts, uninstall entry) and then the program
+  folder only if it is empty, never recursively. A page explains where the data lives; the user can tick
   "Also delete my local data and the stored companion key". Silent uninstall
   (`/S`) always keeps data. Reinstalling carries on where the old install
   stopped, including deaths not uploaded yet.
@@ -138,8 +141,9 @@ and writes `SHA256SUMS.txt` (LF, `sha256sum -c` compatible).
 **CI** (`.github/workflows/desktop.yml`, `windows-latest`): installs the Wails
 CLI pinned to the `go.mod` version and NSIS, runs the build script, then a
 silent install, a reinstall over it (upgrade), and a silent uninstall,
-checking that a pre-existing `companion.db` survives all three and that the
-program files and uninstall entry are gone. It uploads the executable,
+checking that a pre-existing `companion.db` survives all three, that the
+program files and uninstall entry are gone, and that a file the installer did
+not write is left in the program folder. It uploads the executable,
 installer, and checksums as a 14-day artifact. The existing Go verification
 workflow also compiles and vets the desktop package on Windows.
 
@@ -163,7 +167,10 @@ workflow also compiles and vets the desktop package on Windows.
 5. **Logs folder, not a file.** Setup stores the WoW `Logs` folder; the app
    resumes the file it last committed there, otherwise takes the newest
    `WoWCombatLog*.txt`, and follows newer files as the CLI does. Before WoW
-   has written a log it shows "Waiting for a combat log".
+   has written a log it shows "Waiting for a combat log". Setup accepts a
+   folder that holds a combat log or is named `Logs`; picking the WoW folder
+   or `_retail_` resolves to its `Logs` subfolder, and any other folder is
+   refused.
 6. **Log timezone is required in the desktop setup** (optional in the CLI) and
    pre-filled from the PC's IANA zone, because timezone-less retail stamps
    without it are held instead of uploaded.

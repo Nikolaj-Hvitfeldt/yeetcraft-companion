@@ -199,9 +199,14 @@ func TestServiceLifecycle(t *testing.T) {
 	if err := svc.Resume(); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(t, svc, "second upload", func(v StatusView) bool {
+	v = waitStatus(t, svc, "second upload", func(v StatusView) bool {
 		return v.Capture.Events == 2 && v.Sync.State == SyncUpToDate
 	})
+	// The cached hint counts follow new events: the second death has no
+	// damage before it, so it is low confidence.
+	if v.Review.LowConfidence != 1 {
+		t.Fatalf("low-confidence hints = %d, want 1", v.Review.LowConfidence)
+	}
 
 	// The key is in the credential store only.
 	for _, path := range []string{h.paths.Config, filepath.Join(h.paths.LogDir, applog.FileName)} {
@@ -334,5 +339,60 @@ func TestRetryNowWithoutUpload(t *testing.T) {
 	}
 	if err := svc.Pause(); err == nil {
 		t.Fatal("pause before setup must fail")
+	}
+}
+
+// Retry now must not claim to retry when no uploader can run.
+func TestRetryNowReportsMissingKey(t *testing.T) {
+	h := newHarness(t)
+	svc, lf := h.open()
+	ctx := context.Background()
+	if res := svc.Configure(ctx, h.input(testKey)); !res.Saved {
+		t.Fatalf("configure: %+v", res.Errors)
+	}
+	svc.Close()
+	lf.Close()
+	h.creds.Delete() // for example removed in Credential Manager
+
+	svc2, _ := h.open()
+	v, err := svc2.Status(ctx)
+	if err != nil || v.Sync.State != SyncMisconfig {
+		t.Fatalf("sync = %+v, %v", v.Sync.Health, err)
+	}
+	res, err := svc2.RetryNow(ctx)
+	if err != nil || !strings.Contains(res.Message, "Nothing was sent") {
+		t.Fatalf("retry = %+v, %v", res, err)
+	}
+}
+
+// When settings cannot be saved, the previously stored key is put back so
+// key and settings never disagree.
+func TestConfigureRestoresKeyWhenSettingsFail(t *testing.T) {
+	h := newHarness(t)
+	svc, _ := h.open()
+	ctx := context.Background()
+	if res := svc.Configure(ctx, h.input(testKey)); !res.Saved {
+		t.Fatalf("configure: %+v", res.Errors)
+	}
+	// Make config.json unreplaceable: a non-empty directory in its place.
+	if err := os.Remove(h.paths.Config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(h.paths.Config, "blocker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := svc.Configure(ctx, h.input("another-synthetic-key-0123456789abcdef"))
+	if res.Saved || len(res.Errors) == 0 {
+		t.Fatalf("configure should fail: %+v", res)
+	}
+	if key, ok, _ := h.creds.Load(); !ok || key.Reveal() != testKey {
+		t.Fatal("previous key was not restored")
+	}
+
+	// With no previous key, a failed save leaves none behind.
+	h.creds.Delete()
+	svc.Configure(ctx, h.input("another-synthetic-key-0123456789abcdef"))
+	if _, ok, _ := h.creds.Load(); ok {
+		t.Fatal("new key kept although settings were not saved")
 	}
 }

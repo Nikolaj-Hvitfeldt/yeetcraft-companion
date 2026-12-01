@@ -261,17 +261,17 @@ func (a *App) ClearDiagnosticHistory() (*appservice.ClearResult, error) {
 	return &res, nil
 }
 
-// OpenDataFolder opens the app-data folder in Explorer.
+// OpenDataFolder opens the app-data folder in Explorer. It needs no
+// database, so it also works when the service failed to open.
 func (a *App) OpenDataFolder() error {
-	d, err := a.svc.Diagnostics(a.context())
-	if err != nil {
-		return err
-	}
-	return exec.Command("explorer.exe", d.DataDir).Start()
+	return exec.Command("explorer.exe", a.svc.DataDir()).Start()
 }
 
 // OpenWebsite opens the configured Yeetcraft website.
 func (a *App) OpenWebsite() error {
+	if err := a.ready(); err != nil {
+		return err
+	}
 	st := a.svc.Settings()
 	if st == nil || st.WebsiteURL == "" {
 		return errors.New("no Yeetcraft website address is set (Settings)")

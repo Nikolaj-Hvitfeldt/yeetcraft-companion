@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"sync"
 	"time"
 
 	winapi "golang.org/x/sys/windows"
@@ -28,19 +29,32 @@ func listenForQuit(onQuit func()) (stop func(), err error) {
 		winapi.CloseHandle(ev)
 		return nil, err
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		r, _ := winapi.WaitForMultipleObjects([]winapi.Handle{ev, stopEv}, false, winapi.INFINITE)
-		winapi.CloseHandle(stopEv)
 		if r == winapi.WAIT_OBJECT_0 {
 			// Keep ev open until the process exits: signalQuit waits for
 			// the event to disappear, so the installer only proceeds once
-			// this process (and its file locks) is gone.
-			onQuit()
+			// this process (and its file locks) is gone. onQuit runs on its
+			// own goroutine because shutdown calls stop, which waits for
+			// this one.
+			go onQuit()
 			return
 		}
 		winapi.CloseHandle(ev)
 	}()
-	return func() { winapi.SetEvent(stopEv) }, nil
+	// stopEv belongs to stop alone: it is closed only after the goroutine
+	// has finished, so SetEvent never touches a closed (possibly reused)
+	// handle, whichever way the goroutine ended.
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			winapi.SetEvent(stopEv)
+			<-done
+			winapi.CloseHandle(stopEv)
+		})
+	}, nil
 }
 
 // signalQuit asks a running instance to quit and waits (up to 20 s) until it

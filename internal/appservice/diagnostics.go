@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -107,8 +108,13 @@ func (s *Service) DiagnosticSummary(ctx context.Context, extra map[string]string
 	w("ingest schema:        v%d (%s)", d.IngestSchemaVersion, d.IngestRoute)
 	w("local db schema:      v%d", d.DBSchemaVersion)
 	w("go / platform:        %s %s", d.GoVersion, d.Platform)
-	for k, v := range extra {
-		w("%-21s %s", k+":", v)
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // stable output, so two exports diff cleanly
+	for _, k := range keys {
+		w("%-21s %s", k+":", extra[k])
 	}
 	w("data dir:             %s", d.DataDir)
 	w("database:             %s (%d bytes)", d.DBPath, d.DBSizeBytes)

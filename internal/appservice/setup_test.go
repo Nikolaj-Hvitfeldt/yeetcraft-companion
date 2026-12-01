@@ -115,8 +115,38 @@ func TestValidateSetup(t *testing.T) {
 	}
 }
 
+// Picking the WoW folder one level too high resolves to its Logs folder; an
+// unrelated empty folder is refused instead of waiting forever for a log.
+func TestValidateSetupResolvesLogsFolder(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "World of Warcraft")
+	logs := filepath.Join(root, "_retail_", "Logs")
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := t.TempDir()
+	for _, tt := range []struct {
+		pick, want string
+		ok         bool
+	}{
+		{root, logs, true},
+		{filepath.Join(root, "_retail_"), logs, true},
+		{logs, logs, true}, // empty, but named Logs: WoW has not logged yet
+		{unrelated, "", false},
+	} {
+		s, _, errs := ValidateSetup(SetupInput{LogPath: tt.pick, TrackedGUIDs: testGUID, LogTimezone: "UTC"}, false, nil)
+		msg := fieldMessages(errs)[FieldLogPath]
+		if tt.ok && (msg != "" || s.LogsDir != tt.want) {
+			t.Errorf("pick %s: LogsDir=%q err=%q, want %q", tt.pick, s.LogsDir, msg, tt.want)
+		}
+		if !tt.ok && msg == "" {
+			t.Errorf("pick %s: want a logPath error", tt.pick)
+		}
+	}
+}
+
 func TestValidateSetupKeepsInstallationAndPause(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "Logs")
+	os.MkdirAll(dir, 0o700)
 	existing := &Settings{InstallationID: "11111111-2222-4333-8444-555555555555", Paused: true, RetentionDays: 30}
 	s, _, errs := ValidateSetup(SetupInput{LogPath: dir, TrackedGUIDs: testGUID, LogTimezone: "UTC"}, false, existing)
 	if len(errs) > 0 {

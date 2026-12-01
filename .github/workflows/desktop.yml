@@ -97,6 +97,11 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "reinstall exit code $($p.ExitCode)" }
           if ((Get-Content (Join-Path $dataDir "companion.db") -Raw).Trim() -ne "placeholder") { throw "upgrade touched the database" }
 
+          # Uninstall must remove only its own files: an unrelated file in the
+          # install folder survives (no recursive delete).
+          $foreign = Join-Path $instDir "not-ours.txt"
+          Set-Content -Path $foreign -Value "keep" -Encoding ascii
+
           # Silent uninstall keeps user data (the opt-in delete is interactive only).
           $p = Start-Process (Join-Path $instDir "uninstall.exe") -ArgumentList "/S" -Wait -PassThru
           $deadline = (Get-Date).AddSeconds(60)
@@ -104,6 +109,7 @@ jobs:
           if (Test-Path $exe) { throw "uninstall left the executable" }
           if (Test-Path $key) { throw "uninstall left the registry entry" }
           if (-not (Test-Path (Join-Path $dataDir "companion.db"))) { throw "silent uninstall deleted user data" }
+          if (-not (Test-Path $foreign)) { throw "uninstall deleted a file it did not install" }
           Write-Host "data policy ok: install, upgrade, and silent uninstall kept $dataDir"
 
       - name: Upload artifacts
