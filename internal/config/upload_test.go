@@ -24,6 +24,8 @@ func TestLoadUpload(t *testing.T) {
 			return []byte("  \n"), nil
 		case "two-lines.txt":
 			return []byte("a\nb\n"), nil
+		case "unicode.txt":
+			return []byte("k\u00e9y\n"), nil
 		}
 		return nil, errors.New("not found")
 	}
@@ -42,6 +44,10 @@ func TestLoadUpload(t *testing.T) {
 		{name: "unreadable file", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY_FILE": "missing.txt"}, wantErr: ErrUploadCredentialFile},
 		{name: "empty file", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY_FILE": "empty.txt"}, wantErr: ErrUploadCredentialFile},
 		{name: "multi-line file", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY_FILE": "two-lines.txt"}, wantErr: ErrUploadCredentialFile},
+		{name: "control character in env key", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY": "abc\x00def"}, wantErr: ErrUploadCredentialInvalid},
+		{name: "embedded newline in env key", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY": "abc\ndef"}, wantErr: ErrUploadCredentialInvalid},
+		{name: "space in env key", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY": "abc def"}, wantErr: ErrUploadCredentialInvalid},
+		{name: "non-ascii in file key", env: map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test", "COMPANION_API_KEY_FILE": "unicode.txt"}, wantErr: ErrUploadCredentialInvalid},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

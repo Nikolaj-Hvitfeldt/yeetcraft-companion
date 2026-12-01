@@ -3,11 +3,12 @@ package config
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	_ "time/tzdata"
+
+	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/session"
 )
 
 const (
@@ -24,8 +25,6 @@ var ErrInvalidTrackedGUID = errors.New("invalid tracked player guid")
 
 // ErrInvalidLogTimezone is returned when WOW_LOG_TIMEZONE is set but not a known IANA zone.
 var ErrInvalidLogTimezone = errors.New("invalid log timezone")
-
-var playerGUIDPattern = regexp.MustCompile(`^Player-[0-9A-Za-z]+-[0-9A-Za-z]+$`)
 
 // Config holds companion application settings loaded from the environment.
 // InstallationID is diagnostics-only and is never used as a hash input or credential.
@@ -81,7 +80,7 @@ func parseTrackedGUIDs(raw string) ([]string, error) {
 		if guid == "" {
 			continue
 		}
-		if !playerGUIDPattern.MatchString(guid) {
+		if !session.IsPlayerGUID(guid) {
 			return nil, fmt.Errorf("%w: %s", ErrInvalidTrackedGUID, guid)
 		}
 		tracked = append(tracked, guid)

@@ -234,18 +234,18 @@ func (u *Uploader) RunOnce(ctx context.Context) (Report, error) {
 	case Retry:
 		next := now.Add(u.retryDelay(claimed.Attempt, result))
 		report.NextAttemptAt = next
-		err = u.db.RescheduleUploadBatch(dbCtx, claimed.BatchID, now, next, failure)
+		err = u.db.RescheduleUploadBatch(dbCtx, claimed, now, next, failure)
 		u.logf("upload: batch %s attempt %d not acknowledged (%s); retrying at %s",
 			claimed.BatchID, claimed.Attempt, describe(result), next.Format(time.RFC3339))
 	case Pause:
-		err = u.db.PauseUploads(dbCtx, claimed.BatchID, now, failure)
+		err = u.db.PauseUploads(dbCtx, claimed, now, failure)
 		u.logf("upload: paused after batch %s attempt %d (%s); fix the credential or URL, then run `retry`",
 			claimed.BatchID, claimed.Attempt, describe(result))
 	case Review:
-		err = u.db.FailUploadBatch(dbCtx, claimed.BatchID, now, storage.UploadStateNeedsReview, failure)
+		err = u.db.FailUploadBatch(dbCtx, claimed, now, storage.UploadStateNeedsReview, failure)
 		u.logf("upload: batch %s conflict (%s); %d events need review", claimed.BatchID, describe(result), report.Events)
 	case Reject:
-		err = u.db.FailUploadBatch(dbCtx, claimed.BatchID, now, storage.UploadStateFailed, failure)
+		err = u.db.FailUploadBatch(dbCtx, claimed, now, storage.UploadStateFailed, failure)
 		u.logf("upload: batch %s rejected (%s); %d events quarantined as failed", claimed.BatchID, describe(result), report.Events)
 	}
 	if errors.Is(err, storage.ErrBatchNotOpen) {

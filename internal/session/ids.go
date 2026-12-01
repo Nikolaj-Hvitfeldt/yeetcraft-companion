@@ -151,3 +151,21 @@ func validatePlayerGUID(guid string) error {
 	}
 	return nil
 }
+
+// IsPlayerGUID reports whether guid has the combat-log player GUID shape the
+// contract requires for characterGuid.
+func IsPlayerGUID(guid string) bool {
+	return playerGUIDPattern.MatchString(guid)
+}
+
+// IsCanonicalInstant reports whether instant has the contract's canonical
+// RFC 3339 UTC form with exactly nine fractional digits.
+func IsCanonicalInstant(instant string) bool {
+	return canonicalInstantPattern.MatchString(instant)
+}
+
+// IsDigest reports whether id has the contract's sha256: digest form (used by
+// both clientRunId and clientEventId).
+func IsDigest(id string) bool {
+	return clientRunIDPattern.MatchString(id)
+}

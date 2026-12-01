@@ -113,19 +113,16 @@ func runStatus(ctx context.Context, args []string, cio commandIO) int {
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return exitFailure
 	}
-	uploadCfg, err := loadUploadConfig(cio.Lookup, cio.ReadFile)
-	if err != nil {
-		// Status still works; it just reports the configuration problem.
-		uploadCfg = config.UploadConfig{}
-		fmt.Fprintf(cio.Stderr, "upload configuration error: %v\n", err)
-	}
+	// Status still works with a broken upload configuration; sync health
+	// reports the problem instead of claiming upload is simply off.
+	uploadCfg, uploadErr := loadUploadConfig(cio.Lookup, cio.ReadFile)
 	path := resolveDBPath(*dbFlag, cio.Lookup)
 	db, code := openExistingDB(path, cio.Stderr)
 	if db == nil {
 		return code
 	}
 	defer db.Close()
-	if err := writeStatus(ctx, cio.Stdout, db, path, uploadCfg); err != nil {
+	if err := writeStatus(ctx, cio.Stdout, db, path, uploadCfg, uploadErr); err != nil {
 		fmt.Fprintf(cio.Stderr, "status: %v\n", err)
 		return exitFailure
 	}
@@ -175,7 +172,7 @@ func runRetry(ctx context.Context, args []string, cio commandIO) int {
 			}
 		}
 	}
-	if err := writeStatus(ctx, cio.Stdout, db, path, uploadCfg); err != nil {
+	if err := writeStatus(ctx, cio.Stdout, db, path, uploadCfg, nil); err != nil {
 		fmt.Fprintf(cio.Stderr, "status: %v\n", err)
 		return exitFailure
 	}
@@ -238,7 +235,7 @@ func runTransition(ctx context.Context, name string, args []string, cio commandI
 	return exitOK
 }
 
-func writeStatus(ctx context.Context, w io.Writer, db *storage.DB, dbPath string, uploadCfg config.UploadConfig) error {
+func writeStatus(ctx context.Context, w io.Writer, db *storage.DB, dbPath string, uploadCfg config.UploadConfig, uploadErr error) error {
 	capture, err := db.CaptureStatus(ctx)
 	if err != nil {
 		return err
@@ -259,10 +256,13 @@ func writeStatus(ctx context.Context, w io.Writer, db *storage.DB, dbPath string
 	fmt.Fprintf(w, "  last capture commit:  %s\n", formatOptionalTime(capture.LastCommitAt, "never"))
 
 	fmt.Fprintln(w, "Sync health")
-	if uploadCfg.Enabled {
+	switch {
+	case uploadErr != nil:
+		fmt.Fprintf(w, "  upload:               misconfigured (%v); nothing will be sent\n", uploadErr)
+	case uploadCfg.Enabled:
 		endpoint, _ := uploader.EndpointURL(uploadCfg.BaseURL)
 		fmt.Fprintf(w, "  upload:               enabled (%s)\n", endpoint)
-	} else {
+	default:
 		fmt.Fprintln(w, "  upload:               disabled (YEETCRAFT_API_BASE_URL not set)")
 	}
 	c := sync.Counts

@@ -79,6 +79,14 @@ old batch and go out under a new `batchId`.
 - **Lease** = request timeout + 60 s (150 s by default). A crashed worker's
   batch is reclaimed after the lease and resent byte-for-byte; a live lease
   blocks a second worker from double-sending.
+- Each claim gets a random **lease token** stored on the batch. Reschedule,
+  pause, and fail must present it, so a late result from an attempt whose
+  lease already expired cannot release the lease of the attempt that
+  re-claimed the batch. (Acknowledgements are accepted from either: a 200 is
+  the same replayed result.)
+- An idle uploader checks for due work with a read-only query first and only
+  then opens the write transaction, so polling does not hold the SQLite write
+  lock that capture needs.
 - `category` and `run.seasonId` are omitted (server default `death`; the
   companion does not track Yeetcraft season IDs yet). `installationId` is sent
   only when `COMPANION_INSTALLATION_ID` is a lowercase UUID.
@@ -117,8 +125,11 @@ clears the pause **without resetting attempt history**.
   `COMPANION_API_KEY_FILE` (one line, outside Git). Missing key with a base URL
   is a configuration error (exit 2) before any file is written. The browser
   `YEETCRAFT_API_KEY` / `API_KEY` is never read.
+- The key must be printable ASCII without spaces (it travels in an HTTP
+  header); anything else is a configuration error at startup instead of an
+  endless retry.
 - The base URL must be `https` (plain `http` only for loopback) and may not
-  contain credentials, a query, or a fragment. Redirects are not followed
+  contain credentials, a query (even an empty `?`), or a fragment. Redirects are not followed
   (Go would forward the custom `X-API-Key` header).
 - `config.Secret` redacts itself in every `fmt` verb. Logs carry batch IDs,
   counts, HTTP statuses, and stable codes only — never the key, request bodies,

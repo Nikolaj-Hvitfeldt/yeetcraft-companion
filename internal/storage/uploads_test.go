@@ -170,3 +170,82 @@ func TestUploadTimesSortChronologically(t *testing.T) {
 		t.Fatalf("%s should sort before %s", a, b)
 	}
 }
+
+func claimAll(t *testing.T, db *DB, now time.Time) *ClaimedBatch {
+	t.Helper()
+	claimed, err := db.ClaimUploadBatch(context.Background(), ClaimOptions{Now: now, Lease: time.Minute, MaxEvents: 10},
+		func(c []UploadCandidate) (BuiltBatch, error) {
+			ids := make([]int64, len(c))
+			for i := range c {
+				ids[i] = c[i].EventID
+			}
+			return BuiltBatch{BatchID: "a1000001-0001-4000-8000-000000000001", Body: []byte(`{}`), EventIDs: ids}, nil
+		})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	return claimed
+}
+
+func TestStaleAttemptCannotReleaseNewerLease(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	id := mustClientEventID(t, "2026-02-10T18:45:12.123456789Z", 0)
+	if err := db.Commit(ctx, CommitInput{Run: testRunInput(), Events: []EventInput{testEventInput(id, "2026-02-10T18:45:12.123456789Z", 0)}, File: testFileState(1)}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(time.Second)
+	first := claimAll(t, db, now)
+	if first == nil || first.LeaseToken == "" {
+		t.Fatalf("first claim = %+v", first)
+	}
+	// The first attempt's lease expires and a second attempt re-claims.
+	second := claimAll(t, db, now.Add(2*time.Minute))
+	if second == nil || !second.Resumed || second.LeaseToken == first.LeaseToken {
+		t.Fatalf("second claim = %+v", second)
+	}
+
+	failure := BatchFailure{HTTPStatus: 503, Code: "ingest_temporarily_unavailable"}
+	if err := db.RescheduleUploadBatch(ctx, first, now, now, failure); !errors.Is(err, ErrBatchNotOpen) {
+		t.Fatalf("stale reschedule err = %v", err)
+	}
+	if err := db.FailUploadBatch(ctx, first, now, UploadStateFailed, failure); !errors.Is(err, ErrBatchNotOpen) {
+		t.Fatalf("stale fail err = %v", err)
+	}
+	if err := db.PauseUploads(ctx, first, now, failure); !errors.Is(err, ErrBatchNotOpen) {
+		t.Fatalf("stale pause err = %v", err)
+	}
+	if rec, _ := db.GetUpload(ctx, id); rec.State != UploadStateUploading {
+		t.Fatalf("second attempt's lease was released: %+v", rec)
+	}
+	if err := db.RescheduleUploadBatch(ctx, second, now, now, failure); err != nil {
+		t.Fatalf("current attempt reschedule: %v", err)
+	}
+}
+
+func TestIdleClaimDoesNotTakeWriteLock(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+
+	// Another writer (capture) holds the write lock.
+	tx, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO settings(key, value, updated_at) VALUES ('k', 'v', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	claimed, err := db.ClaimUploadBatch(ctx, ClaimOptions{Now: time.Now().UTC(), Lease: time.Minute, MaxEvents: 10},
+		func([]UploadCandidate) (BuiltBatch, error) { return BuiltBatch{}, errors.New("builder must not run") })
+	if err != nil || claimed != nil {
+		t.Fatalf("idle claim = %v, %v", claimed, err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("idle claim waited %v for the write lock", elapsed)
+	}
+}

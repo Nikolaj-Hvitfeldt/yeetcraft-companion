@@ -2,11 +2,14 @@ package storage
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Upload outbox states (see docs/IMPLEMENTATION_PLAN.md §7.1).
@@ -54,7 +57,7 @@ var ErrUploadNotFound = errors.New("upload not found")
 var ErrUploadTransition = errors.New("upload state transition not allowed")
 
 // ErrBatchNotOpen is returned when a result arrives for a batch that another
-// attempt already finished (for example after a lease expired and a second
+// attempt already finished, or whose lease now belongs to a later attempt (for example after a lease expired and a second
 // worker delivered the same batch).
 var ErrBatchNotOpen = errors.New("upload batch is not open")
 
@@ -144,6 +147,9 @@ type ClaimedBatch struct {
 	Attempt int
 	// Resumed is true when the batch was created by an earlier attempt.
 	Resumed bool
+	// LeaseToken identifies this claim. Reschedule, pause, and fail calls must
+	// present it, so a stale attempt cannot release a later attempt's lease.
+	LeaseToken string
 }
 
 // ClaimUploadBatch reserves the next batch to send, or returns nil when there
@@ -157,6 +163,9 @@ func (db *DB) ClaimUploadBatch(ctx context.Context, opts ClaimOptions, build Bat
 	}
 	if opts.MaxEvents <= 0 {
 		return nil, fmt.Errorf("claim upload batch: max events must be positive")
+	}
+	if due, err := db.uploadWorkDue(ctx, formatUploadTime(opts.Now)); err != nil || !due {
+		return nil, err
 	}
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -176,6 +185,10 @@ func (db *DB) ClaimUploadBatch(ctx context.Context, opts ClaimOptions, build Bat
 func claimUploadBatchTx(ctx context.Context, tx *sql.Tx, opts ClaimOptions, build BatchBuilder) (*ClaimedBatch, error) {
 	now := formatUploadTime(opts.Now)
 	leaseUntil := formatUploadTime(opts.Now.Add(opts.Lease))
+	leaseToken, err := newLeaseToken()
+	if err != nil {
+		return nil, err
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE uploads
@@ -193,7 +206,7 @@ func claimUploadBatchTx(ctx context.Context, tx *sql.Tx, opts ClaimOptions, buil
 		return nil, nil
 	}
 
-	resumed, err := claimOpenBatchTx(ctx, tx, now, leaseUntil)
+	resumed, err := claimOpenBatchTx(ctx, tx, now, leaseUntil, leaseToken)
 	if err != nil || resumed != nil {
 		return resumed, err
 	}
@@ -228,11 +241,11 @@ func claimUploadBatchTx(ctx context.Context, tx *sql.Tx, opts ClaimOptions, buil
 			}
 			continue
 		}
-		return createBatchTx(ctx, tx, now, leaseUntil, candidates, built)
+		return createBatchTx(ctx, tx, now, leaseUntil, leaseToken, candidates, built)
 	}
 }
 
-func claimOpenBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil string) (*ClaimedBatch, error) {
+func claimOpenBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil, leaseToken string) (*ClaimedBatch, error) {
 	var batchID, body, nextAttempt string
 	var attempts int
 	err := tx.QueryRowContext(ctx, `
@@ -286,9 +299,9 @@ func claimOpenBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil string) (
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE upload_batches SET attempts = attempts + 1, last_attempt_at = ?
+		UPDATE upload_batches SET attempts = attempts + 1, last_attempt_at = ?, lease_token = ?
 		WHERE batch_id = ?
-	`, now, batchID); err != nil {
+	`, now, leaseToken, batchID); err != nil {
 		return nil, fmt.Errorf("mark batch attempt: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -304,6 +317,7 @@ func claimOpenBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil string) (
 		ClientEventIDs: members,
 		Attempt:        attempts + 1,
 		Resumed:        true,
+		LeaseToken:     leaseToken,
 	}, nil
 }
 
@@ -346,12 +360,16 @@ func loadUploadCandidatesTx(ctx context.Context, tx *sql.Tx, now string, limit i
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate upload candidates: %w", err)
 	}
+	ids := make([]int64, len(out))
 	for i := range out {
-		causes, err := loadCauses(ctx, tx, out[i].EventID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].Causes = causes
+		ids[i] = out[i].EventID
+	}
+	causes, err := loadCausesForEvents(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Causes = causes[out[i].EventID]
 	}
 	return out, nil
 }
@@ -379,7 +397,7 @@ func applyHoldsTx(ctx context.Context, tx *sql.Tx, now string, candidates []Uplo
 	return nil
 }
 
-func createBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil string, candidates []UploadCandidate, built BuiltBatch) (*ClaimedBatch, error) {
+func createBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil, leaseToken string, candidates []UploadCandidate, built BuiltBatch) (*ClaimedBatch, error) {
 	if built.BatchID == "" || len(built.Body) == 0 {
 		return nil, fmt.Errorf("build upload batch: batch id and body are required")
 	}
@@ -394,9 +412,9 @@ func createBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil string, cand
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO upload_batches(
-			batch_id, body, event_count, state, attempts, next_attempt_at, last_attempt_at, created_at
-		) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
-	`, built.BatchID, string(built.Body), len(built.EventIDs), BatchStateOpen, now, now, now); err != nil {
+			batch_id, body, event_count, state, attempts, next_attempt_at, last_attempt_at, lease_token, created_at
+		) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
+	`, built.BatchID, string(built.Body), len(built.EventIDs), BatchStateOpen, now, now, leaseToken, now); err != nil {
 		return nil, fmt.Errorf("persist upload batch: %w", err)
 	}
 
@@ -423,6 +441,7 @@ func createBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil string, cand
 		Body:           built.Body,
 		ClientEventIDs: clientIDs,
 		Attempt:        1,
+		LeaseToken:     leaseToken,
 	}, nil
 }
 
@@ -518,29 +537,26 @@ type BatchFailure struct {
 
 // RescheduleUploadBatch returns an in-flight batch to pending for a later
 // retry with the same batchId and body. Attempt history is kept.
-func (db *DB) RescheduleUploadBatch(ctx context.Context, batchID string, now, nextAttempt time.Time, failure BatchFailure) error {
-	return db.rescheduleBatch(ctx, batchID, now, nextAttempt, failure, false)
+func (db *DB) RescheduleUploadBatch(ctx context.Context, claim *ClaimedBatch, now, nextAttempt time.Time, failure BatchFailure) error {
+	return db.rescheduleBatch(ctx, claim, now, nextAttempt, failure, false)
 }
 
 // PauseUploads reschedules the batch and pauses the whole uploader until an
 // operator fixes configuration and asks for a retry (401/403 credentials).
-func (db *DB) PauseUploads(ctx context.Context, batchID string, now time.Time, failure BatchFailure) error {
-	return db.rescheduleBatch(ctx, batchID, now, now, failure, true)
+func (db *DB) PauseUploads(ctx context.Context, claim *ClaimedBatch, now time.Time, failure BatchFailure) error {
+	return db.rescheduleBatch(ctx, claim, now, now, failure, true)
 }
 
-func (db *DB) rescheduleBatch(ctx context.Context, batchID string, now, nextAttempt time.Time, failure BatchFailure, pause bool) error {
+func (db *DB) rescheduleBatch(ctx context.Context, claim *ClaimedBatch, now, nextAttempt time.Time, failure BatchFailure, pause bool) error {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin reschedule transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	state, err := batchStateTx(ctx, tx, batchID)
-	if err != nil {
+	batchID := claim.BatchID
+	if err := checkLeaseTx(ctx, tx, claim); err != nil {
 		return err
-	}
-	if state != BatchStateOpen {
-		return fmt.Errorf("%w: reschedule %s (state %s)", ErrBatchNotOpen, batchID, state)
 	}
 	stamp := formatUploadTime(now)
 	next := formatUploadTime(nextAttempt)
@@ -576,7 +592,7 @@ func (db *DB) rescheduleBatch(ctx context.Context, batchID string, now, nextAtte
 // FailUploadBatch ends a batch that the server will never accept as sent.
 // Members move to state (failed for permanent rejects, needs_review for 409
 // conflicts) and stay in local storage for review.
-func (db *DB) FailUploadBatch(ctx context.Context, batchID string, now time.Time, state string, failure BatchFailure) error {
+func (db *DB) FailUploadBatch(ctx context.Context, claim *ClaimedBatch, now time.Time, state string, failure BatchFailure) error {
 	if state != UploadStateFailed && state != UploadStateNeedsReview {
 		return fmt.Errorf("fail batch: invalid target state %q", state)
 	}
@@ -586,12 +602,9 @@ func (db *DB) FailUploadBatch(ctx context.Context, batchID string, now time.Time
 	}
 	defer tx.Rollback()
 
-	current, err := batchStateTx(ctx, tx, batchID)
-	if err != nil {
+	batchID := claim.BatchID
+	if err := checkLeaseTx(ctx, tx, claim); err != nil {
 		return err
-	}
-	if current != BatchStateOpen {
-		return fmt.Errorf("%w: fail %s (state %s)", ErrBatchNotOpen, batchID, current)
 	}
 	stamp := formatUploadTime(now)
 	if _, err := tx.ExecContext(ctx, `
@@ -976,12 +989,63 @@ func truncateMessage(message string) string {
 		return message
 	}
 	cut := max
-	for cut > 0 && !utf8RuneStart(message[cut]) {
+	for cut > 0 && !utf8.RuneStart(message[cut]) {
 		cut--
 	}
 	return message[:cut]
 }
 
-func utf8RuneStart(b byte) bool {
-	return b&0xC0 != 0x80
+// checkLeaseTx confirms the batch is still open and still leased by claim.
+// After a lease expires another attempt re-claims the batch with a new token;
+// a late result from the old attempt must not release that newer lease.
+func checkLeaseTx(ctx context.Context, tx *sql.Tx, claim *ClaimedBatch) error {
+	var state, token string
+	err := tx.QueryRowContext(ctx, `SELECT state, lease_token FROM upload_batches WHERE batch_id = ?`, claim.BatchID).Scan(&state, &token)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("upload batch %s not found", claim.BatchID)
+	}
+	if err != nil {
+		return fmt.Errorf("load batch lease: %w", err)
+	}
+	if state != BatchStateOpen {
+		return fmt.Errorf("%w: %s is %s", ErrBatchNotOpen, claim.BatchID, state)
+	}
+	if token != claim.LeaseToken {
+		return fmt.Errorf("%w: %s is leased by a later attempt", ErrBatchNotOpen, claim.BatchID)
+	}
+	return nil
+}
+
+func newLeaseToken() (string, error) {
+	var b [16]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate lease token: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// uploadWorkDue is a read-only check run before ClaimUploadBatch opens its
+// write transaction, so an idle uploader does not take the SQLite write lock
+// (and delay capture commits) on every poll.
+func (db *DB) uploadWorkDue(ctx context.Context, now string) (bool, error) {
+	var expiredLease, inFlight, openDue, openAny, newDue bool
+	err := db.sql.QueryRowContext(ctx, `
+		SELECT
+			EXISTS(SELECT 1 FROM uploads WHERE state = ? AND lease_expires_at <= ?),
+			EXISTS(SELECT 1 FROM uploads WHERE state = ?),
+			EXISTS(SELECT 1 FROM upload_batches WHERE state = ? AND next_attempt_at <= ?),
+			EXISTS(SELECT 1 FROM upload_batches WHERE state = ?),
+			EXISTS(SELECT 1 FROM uploads WHERE state = ? AND batch_id IS NULL AND next_attempt_at <= ?)
+	`, UploadStateUploading, now, UploadStateUploading, BatchStateOpen, now, BatchStateOpen, UploadStatePending, now,
+	).Scan(&expiredLease, &inFlight, &openDue, &openAny, &newDue)
+	if err != nil {
+		return false, fmt.Errorf("check due uploads: %w", err)
+	}
+	if expiredLease {
+		return true, nil
+	}
+	if inFlight {
+		return false, nil
+	}
+	return openDue || (!openAny && newDue), nil
 }

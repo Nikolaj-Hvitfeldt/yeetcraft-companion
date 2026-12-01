@@ -20,6 +20,11 @@ var ErrUploadCredentialMissing = errors.New("upload credential missing")
 // read or is empty. The error never contains file contents.
 var ErrUploadCredentialFile = errors.New("upload credential file unusable")
 
+// ErrUploadCredentialInvalid is returned when the credential contains characters
+// that cannot travel in an HTTP header (anything outside printable ASCII).
+// Failing at load time beats retrying a request net/http will always refuse.
+var ErrUploadCredentialInvalid = errors.New("upload credential contains invalid characters")
+
 // Secret holds a credential. Its String and GoString forms are redacted so it
 // cannot leak through fmt verbs, %v of a containing struct, or panics.
 type Secret string
@@ -55,7 +60,7 @@ func LoadUpload(lookup func(string) (string, bool), readFile func(string) ([]byt
 	}
 
 	if key, ok := lookup(envAPIKey); ok && strings.TrimSpace(key) != "" {
-		return UploadConfig{Enabled: true, BaseURL: baseURL, APIKey: Secret(strings.TrimSpace(key))}, nil
+		return credentialConfig(baseURL, strings.TrimSpace(key), envAPIKey)
 	}
 	if path, ok := lookup(envAPIKeyFile); ok && strings.TrimSpace(path) != "" {
 		raw, err := readFile(strings.TrimSpace(path))
@@ -66,7 +71,16 @@ func LoadUpload(lookup func(string) (string, bool), readFile func(string) ([]byt
 		if key == "" || strings.ContainsAny(key, "\r\n") {
 			return UploadConfig{}, fmt.Errorf("%w: %s must contain exactly one non-empty line", ErrUploadCredentialFile, envAPIKeyFile)
 		}
-		return UploadConfig{Enabled: true, BaseURL: baseURL, APIKey: Secret(key)}, nil
+		return credentialConfig(baseURL, key, envAPIKeyFile)
 	}
 	return UploadConfig{}, ErrUploadCredentialMissing
+}
+
+func credentialConfig(baseURL, key, source string) (UploadConfig, error) {
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return UploadConfig{}, fmt.Errorf("%w: check %s (printable ASCII without spaces only)", ErrUploadCredentialInvalid, source)
+		}
+	}
+	return UploadConfig{Enabled: true, BaseURL: baseURL, APIKey: Secret(key)}, nil
 }

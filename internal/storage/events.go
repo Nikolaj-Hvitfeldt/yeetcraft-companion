@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -260,37 +261,87 @@ func loadCauses(ctx context.Context, q queryer, eventID int64) ([]CauseRecord, e
 
 	var out []CauseRecord
 	for rows.Next() {
-		var rec CauseRecord
-		var spellID sql.NullInt64
-		var creatureID sql.NullInt64
-		var playerOrigin int
-		if err := rows.Scan(
-			&rec.Rank,
-			&rec.SourceType,
-			&spellID,
-			&creatureID,
-			&rec.EnvironmentalType,
-			&rec.Amount,
-			&rec.Overkill,
-			&playerOrigin,
-			&rec.Confidence,
-		); err != nil {
-			return nil, fmt.Errorf("scan cause: %w", err)
+		rec, err := scanCause(rows, nil)
+		if err != nil {
+			return nil, err
 		}
-		if spellID.Valid {
-			rec.SpellID = spellID.Int64
-		}
-		if creatureID.Valid {
-			rec.CreatureID = creatureID.Int64
-			rec.HasCreatureID = true
-		}
-		rec.PlayerOrigin = playerOrigin != 0
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate causes: %w", err)
 	}
 	return out, nil
+}
+
+// loadCausesForEvents loads the causes of several events in one query,
+// keyed by event ID and ordered by rank.
+func loadCausesForEvents(ctx context.Context, q queryer, eventIDs []int64) (map[int64][]CauseRecord, error) {
+	out := make(map[int64][]CauseRecord, len(eventIDs))
+	if len(eventIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(eventIDs))
+	for i, id := range eventIDs {
+		args[i] = id
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT rank, source_type, spell_id, creature_id, environmental_type,
+		       amount, overkill, player_origin, confidence, event_id
+		FROM event_causes
+		WHERE event_id IN (?`+strings.Repeat(", ?", len(eventIDs)-1)+`)
+		ORDER BY event_id, rank
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("load causes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var eventID int64
+		rec, err := scanCause(rows, &eventID)
+		if err != nil {
+			return nil, err
+		}
+		out[eventID] = append(out[eventID], rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate causes: %w", err)
+	}
+	return out, nil
+}
+
+// scanCause scans one event_causes row; when eventID is non-nil the row has a
+// trailing event_id column.
+func scanCause(rows *sql.Rows, eventID *int64) (CauseRecord, error) {
+	var rec CauseRecord
+	var spellID sql.NullInt64
+	var creatureID sql.NullInt64
+	var playerOrigin int
+	dest := []any{
+		&rec.Rank,
+		&rec.SourceType,
+		&spellID,
+		&creatureID,
+		&rec.EnvironmentalType,
+		&rec.Amount,
+		&rec.Overkill,
+		&playerOrigin,
+		&rec.Confidence,
+	}
+	if eventID != nil {
+		dest = append(dest, eventID)
+	}
+	if err := rows.Scan(dest...); err != nil {
+		return rec, fmt.Errorf("scan cause: %w", err)
+	}
+	if spellID.Valid {
+		rec.SpellID = spellID.Int64
+	}
+	if creatureID.Valid {
+		rec.CreatureID = creatureID.Int64
+		rec.HasCreatureID = true
+	}
+	rec.PlayerOrigin = playerOrigin != 0
+	return rec, nil
 }
 
 func scanEvent(row interface {

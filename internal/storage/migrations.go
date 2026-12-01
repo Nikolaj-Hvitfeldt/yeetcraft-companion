@@ -97,6 +97,7 @@ var v2Statements = []string{
 		last_attempt_at TEXT,
 		last_http_status INTEGER NOT NULL DEFAULT 0,
 		last_error_code TEXT NOT NULL DEFAULT '',
+		lease_token TEXT NOT NULL DEFAULT '',
 		created_at TEXT NOT NULL,
 		completed_at TEXT
 	)`,

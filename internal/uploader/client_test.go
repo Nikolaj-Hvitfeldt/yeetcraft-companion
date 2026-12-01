@@ -75,6 +75,7 @@ func TestEndpointURLRequiresSafeBaseURL(t *testing.T) {
 		{"http://yeetcraft.example.test", "", ErrInsecureBaseURL},
 		{"https://user:pass@host.example.test", "", ErrInvalidBaseURL},
 		{"https://host.example.test?token=abc", "", ErrInvalidBaseURL},
+		{"https://host.example.test?", "", ErrInvalidBaseURL},
 		{"ftp://host.example.test", "", ErrInvalidBaseURL},
 		{"not a url", "", ErrInvalidBaseURL},
 	}

@@ -463,7 +463,7 @@ func writeConfigError(w io.Writer, err error) {
 		fmt.Fprintln(w, "Every tracked GUID must match the Player-<server>-<id> shape.")
 	case errors.Is(err, config.ErrInvalidLogTimezone):
 		fmt.Fprintln(w, "Set WOW_LOG_TIMEZONE to a valid IANA timezone name.")
-	case errors.Is(err, config.ErrUploadCredentialMissing), errors.Is(err, config.ErrUploadCredentialFile):
+	case errors.Is(err, config.ErrUploadCredentialMissing), errors.Is(err, config.ErrUploadCredentialFile), errors.Is(err, config.ErrUploadCredentialInvalid):
 		fmt.Fprintln(w, "Upload is enabled by YEETCRAFT_API_BASE_URL. Set COMPANION_API_KEY, or COMPANION_API_KEY_FILE to a local file holding the key, or unset YEETCRAFT_API_BASE_URL to capture without uploading.")
 	case errors.Is(err, uploader.ErrInsecureBaseURL), errors.Is(err, uploader.ErrInvalidBaseURL):
 		fmt.Fprintln(w, "Set YEETCRAFT_API_BASE_URL to the API origin, for example https://<service>.onrender.com (no credentials or query string).")

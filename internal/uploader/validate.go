@@ -45,9 +45,6 @@ const (
 
 var (
 	uuidPattern     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	digestPattern   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	guidPattern     = regexp.MustCompile(`^Player-[0-9A-Za-z]+-[0-9A-Za-z]+$`)
-	instantPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$`)
 	sourceTypes     = map[string]bool{"spell": true, "range": true, "melee": true, "environmental": true}
 	confidenceTypes = map[string]bool{"high": true, "medium": true, "low": true}
 )
@@ -130,10 +127,10 @@ func ValidateEvent(ev DeathEvent) error {
 	if run.SeasonID != "" && !uuidPattern.MatchString(run.SeasonID) {
 		return fail(CodeSchemaValidationFailed, "seasonId is not a lowercase UUID")
 	}
-	if !instantPattern.MatchString(run.ChallengeModeStartInstant) || !instantPattern.MatchString(ev.DeathInstant) {
+	if !session.IsCanonicalInstant(run.ChallengeModeStartInstant) || !session.IsCanonicalInstant(ev.DeathInstant) {
 		return fail(CodeInvalidInstant, "instant is not canonical RFC 3339 UTC with nanoseconds")
 	}
-	if !guidPattern.MatchString(ev.CharacterGUID) {
+	if !session.IsPlayerGUID(ev.CharacterGUID) {
 		return fail(CodeInvalidCharacterGUID, "characterGuid is not a player GUID")
 	}
 	if ev.Ordinal < 0 {
@@ -142,7 +139,7 @@ func ValidateEvent(ev DeathEvent) error {
 	if ev.Category != "" && ev.Category != "death" {
 		return fail(CodeCategoryNotAllowed, "category must be omitted or death")
 	}
-	if !digestPattern.MatchString(run.ClientRunID) {
+	if !session.IsDigest(run.ClientRunID) {
 		return fail(CodeInvalidClientRunID, "clientRunId is not a sha256 digest")
 	}
 	runID, err := session.ClientRunID(session.RunIDParams{
@@ -156,7 +153,7 @@ func ValidateEvent(ev DeathEvent) error {
 	if runID != run.ClientRunID {
 		return fail(CodeInvalidClientRunID, "clientRunId hash mismatch")
 	}
-	if !digestPattern.MatchString(ev.ClientEventID) {
+	if !session.IsDigest(ev.ClientEventID) {
 		return fail(CodeInvalidClientEventID, "clientEventId is not a sha256 digest")
 	}
 	eventID, err := session.ClientEventID(session.EventIDParams{

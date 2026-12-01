@@ -52,14 +52,11 @@ var (
 // canonical CHECKSUMS.sha256 byte for byte (line endings normalized).
 func Open(t testing.TB) *Contract {
 	t.Helper()
-	locateOnce.Do(locate)
-	if located == nil {
-		if os.Getenv(envContractRequired) == "1" {
-			t.Fatalf("canonical contract required but unavailable: %s", locateErr)
-		}
+	c := Lookup(t)
+	if c == nil {
 		t.Skipf("canonical contract unavailable (%s); set %s to run", locateErr, envContractDir)
 	}
-	return located
+	return c
 }
 
 func locate() {

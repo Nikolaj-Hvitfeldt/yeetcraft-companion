@@ -72,6 +72,12 @@ func newFakeIngest(t *testing.T) *fakeIngest {
 	return f
 }
 
+func (f *fakeIngest) requestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests
+}
+
 func (f *fakeIngest) setFailing(v bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -127,8 +133,8 @@ func TestOnceCaptureUploadsAndStatusSeparatesCaptureFromSync(t *testing.T) {
 	if code := captureOnce(t, logPath, dbPath, env, &stderr); code != exitOK {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if ingest.requests != 1 {
-		t.Fatalf("requests = %d, want 1", ingest.requests)
+	if ingest.requestCount() != 1 {
+		t.Fatalf("requests = %d, want 1", ingest.requestCount())
 	}
 	out := statusOutput(t, dbPath, env)
 	mustContain(t, out,
@@ -147,8 +153,8 @@ func TestOnceCaptureUploadsAndStatusSeparatesCaptureFromSync(t *testing.T) {
 	if code := captureOnce(t, logPath, dbPath, env, io.Discard); code != exitOK {
 		t.Fatal("second run failed")
 	}
-	if ingest.requests != 1 {
-		t.Fatalf("restart re-sent: requests = %d", ingest.requests)
+	if ingest.requestCount() != 1 {
+		t.Fatalf("restart re-sent: requests = %d", ingest.requestCount())
 	}
 }
 
@@ -192,12 +198,12 @@ func TestRetryNoSendOnlyMarksDue(t *testing.T) {
 	env := uploadEnv(ingest.srv.URL)
 	captureOnce(t, logPath, dbPath, env, io.Discard)
 
-	before := ingest.requests
+	before := ingest.requestCount()
 	var out bytes.Buffer
 	if code := runRetry(context.Background(), []string{"--db-path", dbPath, "--no-send"}, commandIO{Stdout: &out, Stderr: io.Discard, Lookup: testLookup(env)}); code != exitOK {
 		t.Fatalf("exit %d", code)
 	}
-	if ingest.requests != before {
+	if ingest.requestCount() != before {
 		t.Fatal("--no-send sent a request")
 	}
 	mustContain(t, out.String(), "pending:              1")
@@ -244,5 +250,18 @@ func TestStatusWithoutDatabaseFails(t *testing.T) {
 	code := runStatus(context.Background(), []string{"--db-path", filepath.Join(t.TempDir(), "missing.db")}, commandIO{Stdout: io.Discard, Stderr: &errOut, Lookup: testLookup(nil)})
 	if code != exitFailure || !strings.Contains(errOut.String(), "no companion database") {
 		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+}
+
+func TestStatusReportsMisconfiguredUpload(t *testing.T) {
+	dir := t.TempDir()
+	logPath := writeTestLog(t, dir, "WoWCombatLog.txt", readFixture(t, "../../testdata/logs/synthetic/spell-damage-death.txt"))
+	dbPath := filepath.Join(dir, "companion.db")
+	captureOnce(t, logPath, dbPath, nil, io.Discard)
+
+	out := statusOutput(t, dbPath, map[string]string{"YEETCRAFT_API_BASE_URL": "https://api.example.test"})
+	mustContain(t, out, "upload:               misconfigured (upload credential missing)")
+	if strings.Contains(out, "disabled") {
+		t.Fatalf("misconfiguration reported as disabled:\n%s", out)
 	}
 }

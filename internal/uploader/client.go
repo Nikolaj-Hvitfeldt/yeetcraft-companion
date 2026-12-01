@@ -123,7 +123,7 @@ func EndpointURL(baseURL string) (string, error) {
 	if err != nil || u.Host == "" {
 		return "", fmt.Errorf("%w: expected scheme://host[:port][/prefix]", ErrInvalidBaseURL)
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return "", fmt.Errorf("%w: credentials, query strings, and fragments are not allowed", ErrInvalidBaseURL)
 	}
 	switch u.Scheme {
