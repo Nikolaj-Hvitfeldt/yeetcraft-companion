@@ -44,7 +44,7 @@ Operational guide for AI coding assistants working in this repository.
 - Prefer the Go **standard library** until a feature truly needs a third-party dependency.
 - Do **not** add dependencies without a concrete need.
 - Do **not** create speculative abstractions for unimplemented features.
-- The only direct third-party dependency is the pure-Go SQLite driver `modernc.org/sqlite`. Do not add Wails, filesystem-watcher libraries (log reading polls), or non-stdlib HTTP clients until the relevant phase task approves them.
+- Direct third-party dependencies: the pure-Go SQLite driver `modernc.org/sqlite`; since Phase 6, `github.com/wailsapp/wails/v2`, `github.com/danieljoos/wincred` (Credential Manager), and `fyne.io/systray` (tray; Wails v2 has none), used only by the desktop shell and `internal/appservice`. Do not add filesystem-watcher libraries (log reading polls), non-stdlib HTTP clients, or npm packages for the desktop frontend without an approving task.
 
 ## Architecture constraints
 
@@ -86,7 +86,8 @@ Combat logs contain player names and other identifiable information.
 ## Package layout
 
 ```text
-cmd/yeetcraft-companion/   Headless capture CLI plus status/retry/requeue/ignore/restore/review commands (Wails shell is Phase 6)
+cmd/yeetcraft-companion/   Headless capture CLI plus status/retry/requeue/ignore/restore/review commands
+cmd/yeetcraft-companion-desktop/  Wails v2 Windows shell (windows build tag): window, bindings, tray, installer files, plain-JS frontend
 cmd/logprobe/              Privacy-safe diagnostic CLI for reading a combat log
 internal/config/           Environment lookup: tracked GUIDs, log timezone, upload settings
 internal/logwatcher/       Polling combat-log reader: offsets, truncation/replacement, following newer WoWCombatLog*.txt
@@ -96,10 +97,14 @@ internal/session/          Run state machine and contract clientRunId/clientEven
 internal/storage/          Local SQLite persistence, upload outbox, review audit log
 internal/uploader/         Yeetcraft HTTP client and outbox worker
 internal/contracttest/     Test-only access to the canonical contract (checksum-verified)
-internal/review/           Local review hints: cause confidence, possible_yeet, reason text (Phase 5)
+internal/review/           Local review hints: cause confidence, possible_yeet, reason text, formatters (Phase 5)
+internal/capture/          Capture engine shared by the CLI and the desktop app
+internal/appservice/       Desktop app-service layer: settings, credential store, setup validation, loops, status, retention (no GUI dependency)
+internal/applog/           Rotating, redacted JSON logs for the desktop app
+internal/version/          Version, commit, and supported ingest schema (set via -ldflags)
 testdata/logs/synthetic/   Synthetic log fixtures
 testdata/contract/v1/      Recorded canonical contract checksums (no contract copies)
-scripts/                   verify.ps1 (gofmt, test, vet) and the checksum check
+scripts/                   verify.ps1 (gofmt, test, vet), the checksum check, build-desktop.ps1
 docs/                      Plans, phase notes, and integration notes
 ```
 
@@ -118,7 +123,9 @@ was accepted for MVP progression on 2026-09-18. Phase 1 contract review merged.
 Phases 2, 4, and 5 (companion side) are merged to `dev`, followed by the
 2026-12 review fixes ([docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md)).
 The uploader was verified locally against Yeetcraft's Phase 3 ingest (Yeetcraft
-PR #8). Phase 6 (Wails) has not started.**
+PR #8). Phase 6 (Wails desktop app) is implemented
+([docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md)); its clean-machine test is
+open.**
 
 - Phase 2 delivers CLI-first headless capture (`cmd/yeetcraft-companion`), SQLite
   persistence, log watching, contract IDs, and fail-closed config. **No HTTP
@@ -134,11 +141,16 @@ PR #8). Phase 6 (Wails) has not started.**
   Local hints never change the upload payload; the Yeetcraft website is the
   only classification authority.
 - Phase 3 (Yeetcraft ingest) and Phase 5 website classification are
-  Yeetcraft-side work, merged to Yeetcraft `dev`. Phase 6+ remain deferred per
+  Yeetcraft-side work, merged to Yeetcraft `dev`. Phase 7+ remain deferred per
   the implementation plan unless explicitly scoped.
+- Phase 6 adds the Wails desktop app (`cmd/yeetcraft-companion-desktop`) over
+  `internal/appservice`. The UI holds no business logic; keep parsing,
+  persistence, upload, and retention in `internal/` packages. Desktop files
+  carry `//go:build windows` so `go test ./...` stays green on Linux and
+  without the Wails CLI.
 - Operating rule: each tracked character belongs in exactly one installation's
   `YEETCRAFT_TRACKED_GUIDS` ([why](docs/YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character)).
-- Wails is Phase 6. Do not treat desktop-shell timing as an open Phase 1/2 decision.
+- The desktop app keeps the companion key only in Windows Credential Manager; never write it to `config.json`, logs, or the UI.
 
 ## Definition of done
 

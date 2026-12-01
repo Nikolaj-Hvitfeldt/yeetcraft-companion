@@ -24,7 +24,9 @@ review merged. Phase 2 (headless capture), Phase 4 (upload queue), and Phase 5
 (companion local review) are merged to `dev`, followed by the 2026-12 review
 fixes ([docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md)). The
 uploader was verified end to end against Yeetcraft's Phase 3 ingest on a local
-server.** The repository contains a bounded streaming V22 parser, source-backed
+server. Phase 6 adds a Windows desktop app (Wails) around the same core
+([docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md)); its clean-machine test is
+still open.** The repository contains a bounded streaming V22 parser, source-backed
 typed parsing for selected damage and metadata events, fail-closed tracked-character
 configuration, death detection with contract ID recipes, local SQLite persistence,
 combat-log tailing with restart/truncation/rotation handling, the headless
@@ -62,12 +64,25 @@ not an MVP gate.
   display only, never uploaded
 - `status` counts items needing review apart from capture and sync health
 
+**Implemented (Phase 6, see [docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md)):**
+
+- Windows desktop app `cmd/yeetcraft-companion-desktop` (Wails v2): first-run
+  setup, Home with capture health and sync health apart, Review, Diagnostics,
+  tray (status, pause/resume, retry now, open Yeetcraft, quit), close to tray
+- Settings and SQLite in `%LOCALAPPDATA%\YeetcraftCompanion`, the companion key
+  in Windows Credential Manager, rotating redacted logs, 90-day retention of
+  acknowledged history, "clear diagnostic history"
+- Reproducible windows/amd64 build and per-user NSIS installer with checksums
+  (`scripts/build-desktop.ps1`, CI workflow `Desktop build`)
+
 **Not implemented yet:**
 
 - Run against the deployed (Render) Yeetcraft backend. Yeetcraft keeps
   companion writes off in production until its ingest migration is applied to
   the hosted database.
-- Wails desktop shell (Phase 6)
+- Clean-machine test of the installer (Phase 6 exit criterion; steps in
+  [docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md#clean-machine-test-exit-criterion-still-open))
+- Code signing, auto-update, autostart (deferred)
 - WoW addon integration (deferred)
 
 Typed parsing is synthetically tested and partially validated against local
@@ -79,7 +94,10 @@ See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the phased ro
 
 ## Prerequisites
 
-- Go 1.25 or later (the version in `go.mod`)
+- Go 1.26 or later (the version in `go.mod`; Wails v2.17 requires it)
+- Desktop app only: Node.js (no npm packages are installed), the Wails CLI
+  (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1`), and NSIS for
+  the installer
 
 ## Build and run
 
@@ -136,6 +154,18 @@ PowerShell 5.1 `>` and `Out-File` write UTF-16, so use
 characters. Full credential rules:
 [docs/PHASE_4_UPLOAD_QUEUE.md](docs/PHASE_4_UPLOAD_QUEUE.md#credential-and-privacy).
 
+### Desktop app (Windows)
+
+```powershell
+.\scripts\build-desktop.ps1                  # executable, installer, SHA256SUMS.txt in cmd\yeetcraft-companion-desktop\build\bin
+.\scripts\build-desktop.ps1 -SkipInstaller   # without NSIS
+```
+
+Run the installer (per user, no administrator prompt) or the executable, and
+complete first-run setup. The desktop app keeps its own settings and does not
+read the environment variables below; see
+[docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md).
+
 ### One installation per tracked character
 
 Run **one companion installation per tracked character**: each GUID should
@@ -173,6 +203,7 @@ keys or combat logs.
 - [Phase 2 file map](docs/PHASE_2_FILE_MAP.md)
 - [Phase 4 upload queue](docs/PHASE_4_UPLOAD_QUEUE.md)
 - [Phase 5 local review](docs/PHASE_5_LOCAL_REVIEW.md)
+- [Phase 6 desktop app](docs/PHASE_6_DESKTOP.md) and [release note template](docs/RELEASE_NOTE_TEMPLATE.md)
 - [Capture and CLI fixes from the 2026-12 review](docs/CAPTURE_REVIEW_FIXES.md)
 - [Character and encounter handoff](docs/CHARACTER_AND_ENCOUNTER_HANDOFF.md)
 - [Combat-log capabilities](docs/COMBAT_LOG_CAPABILITIES.md) and [V22 format reference](docs/COMBAT_LOG_FORMAT_V22.md)

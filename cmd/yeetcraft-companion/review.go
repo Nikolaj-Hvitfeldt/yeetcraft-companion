@@ -128,7 +128,7 @@ func writeReviewTable(w io.Writer, items []storage.ReviewItem) {
 			hint = "possible_yeet"
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			it.EventID, it.Disposition, dash(printable(it.Code)), eventTime(it), dungeonLabel(it.Run), runLabel(it.Run),
+			it.EventID, it.Disposition, dash(printable(it.Code)), review.EventTime(it), review.DungeonLabel(it.Run), runLabel(it.Run),
 			it.CharacterGUID, a.Confidence, hint)
 	}
 	tw.Flush()
@@ -195,12 +195,12 @@ func writeReviewItem(w io.Writer, it storage.ReviewItem, history []storage.Revie
 		}
 	}
 	fmt.Fprintf(w, "  player:         %s\n", it.CharacterGUID)
-	fmt.Fprintf(w, "  died at:        %s\n", eventTime(it))
+	fmt.Fprintf(w, "  died at:        %s\n", review.EventTime(it))
 	if it.Run.Unbound {
 		fmt.Fprintln(w, "  run:            none (no Mythic+ run was active)")
 	} else {
 		fmt.Fprintf(w, "  run:            %s, map %d, +%d, started %s, %s\n",
-			dungeonLabel(it.Run), it.Run.MapID, it.Run.KeystoneLevel, dash(it.Run.StartInstant), it.Run.Status)
+			review.DungeonLabel(it.Run), it.Run.MapID, it.Run.KeystoneLevel, dash(it.Run.StartInstant), it.Run.Status)
 		fmt.Fprintf(w, "  clientRunId:    %s\n", it.Run.ClientRunID)
 	}
 	switch {
@@ -241,7 +241,7 @@ func writeReviewItem(w io.Writer, it storage.ReviewItem, history []storage.Revie
 	} else {
 		fmt.Fprintln(w, "  causes (rank 1 = last damage before death):")
 		for _, c := range it.Causes {
-			fmt.Fprintf(w, "    %d. %s\n", c.Rank, formatCause(c))
+			fmt.Fprintf(w, "    %d. %s\n", c.Rank, review.FormatCause(c))
 		}
 	}
 	if len(history) == 0 {
@@ -256,29 +256,6 @@ func writeReviewItem(w io.Writer, it storage.ReviewItem, history []storage.Revie
 		}
 		fmt.Fprintln(w, line)
 	}
-}
-
-func formatCause(c storage.CauseRecord) string {
-	var parts []string
-	switch c.SourceType {
-	case "environmental":
-		parts = append(parts, "environmental "+dash(c.EnvironmentalType))
-	default:
-		label := c.SourceType
-		if c.SpellID != 0 {
-			label += fmt.Sprintf(" %d", c.SpellID)
-		}
-		parts = append(parts, label)
-	}
-	switch {
-	case c.PlayerOrigin:
-		parts = append(parts, "from a player")
-	case c.HasCreatureID:
-		parts = append(parts, fmt.Sprintf("from creature %d", c.CreatureID))
-	}
-	parts = append(parts, fmt.Sprintf("amount %d", c.Amount), fmt.Sprintf("overkill %d", c.Overkill),
-		"detector confidence "+dash(c.Confidence))
-	return strings.Join(parts, ", ")
 }
 
 func runReviewAction(ctx context.Context, action string, args []string, cio commandIO) int {
@@ -394,30 +371,6 @@ func writeReviewStatus(ctx context.Context, w io.Writer, db *storage.DB) error {
 	fmt.Fprintf(w, "  hints (local only):   low confidence %d, possible yeet %d; the Yeetcraft website classifies\n",
 		s.LowConfidence, s.PossibleYeet)
 	return nil
-}
-
-func eventTime(it storage.ReviewItem) string {
-	if it.DeathInstant != "" {
-		if t, err := time.Parse(time.RFC3339Nano, it.DeathInstant); err == nil {
-			return t.UTC().Format("2006-01-02T15:04:05.000Z")
-		}
-		return it.DeathInstant
-	}
-	if it.LogTimestamp != "" {
-		return "log " + it.LogTimestamp + " (unresolved)"
-	}
-	return "unknown"
-}
-
-func dungeonLabel(run storage.ReviewRun) string {
-	switch {
-	case run.Unbound:
-		return "(no run)"
-	case run.DungeonName != "":
-		return fmt.Sprintf("%s +%d", run.DungeonName, run.KeystoneLevel)
-	default:
-		return fmt.Sprintf("map %d +%d", run.MapID, run.KeystoneLevel)
-	}
 }
 
 func runLabel(run storage.ReviewRun) string {

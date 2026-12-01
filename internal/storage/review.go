@@ -679,3 +679,23 @@ func eventIDsInUploadState(ctx context.Context, q queryer, state string) ([]int6
 	}
 	return ids, rows.Err()
 }
+
+// ReviewChangeToken returns a cheap fingerprint of everything review hints
+// depend on: captured events, outbox state changes, and operator actions. It
+// changes whenever an event is added or pruned, an upload changes state, or
+// a review action is recorded, so callers can cache derived hint counts.
+func (db *DB) ReviewChangeToken(ctx context.Context) (string, error) {
+	var evMax, evCount, actMax, upCount int64
+	var upUpdated string
+	if err := db.sql.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COALESCE(MAX(id), 0) FROM events),
+			(SELECT COUNT(*) FROM events),
+			(SELECT COALESCE(MAX(id), 0) FROM review_actions),
+			(SELECT COALESCE(MAX(updated_at), '') FROM uploads),
+			(SELECT COUNT(*) FROM uploads)
+	`).Scan(&evMax, &evCount, &actMax, &upUpdated, &upCount); err != nil {
+		return "", fmt.Errorf("review change token: %w", err)
+	}
+	return fmt.Sprintf("%d/%d/%d/%s/%d", evMax, evCount, actMax, upUpdated, upCount), nil
+}

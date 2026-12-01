@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "yeetcraft-companion-desktop",
+  "outputfilename": "yeetcraft-companion-desktop",
+  "frontend:install": "npm ci --ignore-scripts",
+  "frontend:build": "npm run build",
+  "frontend:dev:build": "npm run build",
+  "frontend:dev:serverUrl": "",
+  "wailsjsdir": "./frontend/wailsjs",
+  "author": {
+    "name": "Yeetcraft"
+  },
+  "info": {
+    "companyName": "Yeetcraft",
+    "productName": "Yeetcraft Companion",
+    "productVersion": "0.1.0",
+    "copyright": "MIT License",
+    "comments": "Captures Mythic+ deaths from the WoW combat log and uploads them to Yeetcraft. Ingest schema v1."
+  }
+}

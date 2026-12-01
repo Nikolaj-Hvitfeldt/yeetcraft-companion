@@ -3,7 +3,7 @@
 | Field | Value |
 | ----- | ----- |
 | **Status** | Active |
-| **Current milestone** | Companion Phases 2, 4, and 5 merged to `dev`, plus the 2026-12 review fixes ([CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md)). Yeetcraft Phase 3 ingest and Phase 5 website review merged to Yeetcraft `dev`. Not yet run against the hosted backend. Phase 6 (Wails) not started |
+| **Current milestone** | Companion Phases 2, 4, and 5 merged to `dev`, plus the 2026-12 review fixes ([CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md)). Yeetcraft Phase 3 ingest and Phase 5 website review merged to Yeetcraft `dev`. Not yet run against the hosted backend. Phase 6 (Wails desktop app) implemented ([PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md)); clean-machine test open |
 | **Canonical repository** | [yeetcraft-companion](https://github.com/Nikolaj-Hvitfeldt/yeetcraft-companion) |
 | **Related repository** | [yeetcraft](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft) (website, backend, PostgreSQL, API, canonical companion contract) |
 | **Last updated** | 2026-12-01 |
@@ -21,7 +21,7 @@ Automatic capture, local processing, and reliable upload of Mythic+ death events
 **Current state:** The headless companion captures, stores, reviews, and
 uploads deaths, and Yeetcraft accepts them through the frozen v1 contract. Both
 sides were verified together on a local server; the hosted rollout and the
-Wails shell (Phase 6) remain. One logger tracking every configured character
+clean-machine test of the Phase 6 desktop app remain. One logger tracking every configured character
 remains a valid capture model, as long as each character is tracked by exactly
 one installation ([YEETCRAFT_INTEGRATION.md](./YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character)).
 
@@ -129,6 +129,35 @@ shutdown leaves the active run `active`, capture follows a newer
 counted. Separately, each tracked character must be in exactly one
 installation's `YEETCRAFT_TRACKED_GUIDS`
 ([why](./YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character)).
+
+### 2026-12-01 — Phase 6 desktop app (Wails)
+
+Made while the owner was unavailable; recorded here for review. Details,
+tests, smoke evidence, and the clean-machine steps:
+[PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md).
+
+- **Shell:** `cmd/yeetcraft-companion-desktop` (Wails v2.17.1, Windows-only
+  build tag) over a GUI-free `internal/appservice`; the CLI capture loop moved
+  to `internal/capture` so both share it. `go.mod` moves to Go 1.26 (Wails
+  requires it).
+- **Dependencies:** Wails and `danieljoos/wincred` as approved, plus
+  `fyne.io/systray` because Wails v2 has no tray API (needs owner approval).
+  The frontend is plain HTML/CSS/JS with no npm dependencies.
+- **Data:** settings, SQLite, logs, and the WebView2 profile in
+  `%LOCALAPPDATA%\YeetcraftCompanion`; the key in Windows Credential Manager
+  only. Rotating JSON logs (5 × 1 MiB) with redaction.
+- **Retention:** acknowledged history older than 90 days (configurable) is
+  pruned; held, ignored, and undelivered items never are. "Clear diagnostic
+  history" prunes acknowledged history now and truncates the log.
+- **Setup:** stores the WoW Logs folder and follows the newest combat log; the
+  log timezone is required (pre-filled from the PC).
+- **Packaging:** reproducible executable (`-trimpath`, empty build ID,
+  version and commit via `-ldflags`), per-user NSIS installer (no UAC),
+  SHA-256 checksums, release note template; uninstall keeps data unless the
+  user ticks "delete my data". CI builds it and checks install, upgrade, and
+  uninstall. No signing or auto-update.
+- **Exit criterion open:** the clean-machine test needs Windows Sandbox or a
+  fresh PC; owner steps are in PHASE_6_DESKTOP.md.
 
 ---
 
@@ -487,10 +516,12 @@ specified once, in [PHASE_4_UPLOAD_QUEUE.md — Response handling](./PHASE_4_UPL
 
 *Third-party dependencies (fsnotify, SQLite driver, Wails) are approved per phase — not part of repository bootstrap.*
 
-**Shipped so far (Phases 2–5):** Go; SQLite through the pure-Go
-`modernc.org/sqlite` driver; polling-only log reading (no fsnotify); settings
-from environment variables; diagnostics on stderr. The app-data configuration
-directory, rotating log files, and Wails are not implemented.
+**Shipped so far (Phases 2–6):** Go; SQLite through the pure-Go
+`modernc.org/sqlite` driver; polling-only log reading (no fsnotify). The CLI
+reads settings from environment variables and logs to stderr; the Phase 6
+desktop app (Wails v2) keeps settings in `%LOCALAPPDATA%\YeetcraftCompanion`,
+the key in Windows Credential Manager, and writes rotating structured logs
+([PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md)).
 
 ### 6.2 Module boundaries
 
@@ -932,7 +963,8 @@ disappears: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md). The website
 classification and correction flow (death → yeet preserving totals) is
 Yeetcraft work, merged in Yeetcraft PR #9.
 
-**Phase 6 (Wails): not started.**
+**Phase 6 (Wails): implemented**, clean-machine exit criterion open:
+[PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md).
 
 See phase table above. Each phase requires its deliverables complete and exit criteria met before the next phase begins. Phase 8 (addon) remains **optional** and must not block MVP delivery.
 
@@ -1090,7 +1122,7 @@ packaging or later-phase operations, not competing protocol.
 | Run / event ID recipes | **Locked** — `CONTRACT.md`; season and `installationId` excluded |
 | Partial batch response | **Locked** — HTTP **200** with one ordered result per event; no 207; `needs_review` is not 409 |
 | Supported OS | **Locked** — Windows amd64 only for MVP |
-| Packaged retention UI | Later (Phase 6+). Contract already: no raw-log upload; structured local history until ack |
+| Packaged retention UI | **Phase 6:** Settings sets the window (default 90 days) for acknowledged history; Diagnostics has "clear diagnostic history". No raw-log upload; structured local history until ack |
 
 ---
 

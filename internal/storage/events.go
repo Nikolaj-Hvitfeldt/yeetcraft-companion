@@ -421,3 +421,13 @@ func boolToInt(v bool) int {
 	}
 	return 0
 }
+
+// LatestEventID returns the ID of the most recently captured event, or 0 when
+// there is none.
+func (db *DB) LatestEventID(ctx context.Context) (int64, error) {
+	var id sql.NullInt64
+	if err := db.sql.QueryRowContext(ctx, `SELECT MAX(id) FROM events`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("latest event: %w", err)
+	}
+	return id.Int64, nil
+}

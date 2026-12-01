@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 )
@@ -42,6 +43,14 @@ func (Secret) String() string { return "[redacted]" }
 
 // GoString implements fmt.GoStringer with a redacted value.
 func (Secret) GoString() string { return "[redacted]" }
+
+// LogValue redacts the secret in log/slog output, which would otherwise
+// encode the underlying string.
+func (Secret) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+// MarshalJSON redacts the secret if it is ever encoded as JSON (for example
+// inside a struct sent to a UI).
+func (Secret) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
 
 // Reveal returns the raw credential for the one place that needs it: the
 // X-API-Key request header.

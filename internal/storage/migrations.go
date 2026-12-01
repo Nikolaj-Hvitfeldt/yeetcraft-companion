@@ -259,3 +259,12 @@ func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
 	}
 	return nil
 }
+
+// SchemaVersion returns the highest applied migration (for diagnostics).
+func (db *DB) SchemaVersion(ctx context.Context) (int, error) {
+	var v int
+	if err := db.sql.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&v); err != nil {
+		return 0, fmt.Errorf("schema version: %w", err)
+	}
+	return v, nil
+}

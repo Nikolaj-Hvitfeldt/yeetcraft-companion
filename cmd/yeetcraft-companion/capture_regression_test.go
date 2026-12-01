@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/capture"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/config"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/detection"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/logwatcher"
@@ -117,31 +118,26 @@ func TestInactivityAbandonEndsTrackerRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := &captureService{
-		cfg:     config.Config{LogTimezone: tz},
-		db:      db,
-		tracker: tracker,
-		session: session.NewManager(time.Millisecond),
-	}
+	svc := capture.NewEngine(db, config.Config{LogTimezone: tz}, tracker, session.NewManager(time.Millisecond), 0)
 	ctx := context.Background()
-	if err := svc.openLog(ctx, logPath); err != nil {
+	if err := svc.Open(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.pollOnce(ctx); err != nil {
+	if err := svc.PollOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !tracker.RunActive() {
 		t.Fatal("run should be active after START")
 	}
 	time.Sleep(5 * time.Millisecond)
-	if err := svc.tick(ctx); err != nil {
+	if err := svc.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if tracker.RunActive() {
 		t.Fatal("tracker run must end when the session abandons it")
 	}
 	appendTestLog(t, logPath, regDeath("21:00:00.0000"))
-	if err := svc.pollOnce(ctx); err != nil {
+	if err := svc.PollOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	events := regEvents(t, dbPath)
@@ -211,17 +207,17 @@ func TestCanceledPollIsCleanShutdown(t *testing.T) {
 	}
 	defer db.Close()
 	tracker, _ := detection.NewTracker([]string{testTrackedGUID}, time.UTC)
-	svc := &captureService{db: db, tracker: tracker, session: session.NewManager(time.Hour)}
-	if err := svc.openLog(context.Background(), logPath); err != nil {
+	svc := capture.NewEngine(db, config.Config{}, tracker, session.NewManager(time.Hour), 0)
+	if err := svc.Open(context.Background(), logPath); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = svc.tick(ctx)
-	if err == nil || !shutdownRequested(ctx, err) {
+	err = svc.Tick(ctx)
+	if err == nil || !capture.ShutdownRequested(ctx, err) {
 		t.Fatalf("tick error %v should count as shutdown", err)
 	}
-	if shutdownRequested(context.Background(), err) {
+	if capture.ShutdownRequested(context.Background(), err) {
 		t.Fatal("a cancellation error without a canceled context is a real failure")
 	}
 }
@@ -387,23 +383,23 @@ func TestDeletedLogFollowsNewerOne(t *testing.T) {
 	}
 	defer db.Close()
 	tracker, _ := detection.NewTracker([]string{testTrackedGUID}, time.UTC)
-	svc := &captureService{cfg: config.Config{LogTimezone: time.UTC}, db: db, tracker: tracker, session: session.NewManager(time.Hour), followEvery: time.Hour}
+	svc := capture.NewEngine(db, config.Config{LogTimezone: time.UTC}, tracker, session.NewManager(time.Hour), time.Hour)
 	ctx := context.Background()
-	if err := svc.openLog(ctx, oldPath); err != nil {
+	if err := svc.Open(ctx, oldPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.pollOnce(ctx); err != nil {
+	if err := svc.PollOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	newPath := writeTestLog(t, dir, "WoWCombatLog-011526_200500.txt", regHeader+regDeath("20:00:01.0001"))
 	if err := os.Remove(oldPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.pollOnce(ctx); err != nil {
+	if err := svc.PollOnce(ctx); err != nil {
 		t.Fatalf("poll after deletion: %v", err)
 	}
-	if svc.watcher.Path != newPath {
-		t.Fatalf("watching %q, want %q", svc.watcher.Path, newPath)
+	if svc.LogPath() != newPath {
+		t.Fatalf("watching %q, want %q", svc.LogPath(), newPath)
 	}
 	if n := len(regEvents(t, dbPath)); n != 1 {
 		t.Fatalf("events = %d, want the new log's death", n)
