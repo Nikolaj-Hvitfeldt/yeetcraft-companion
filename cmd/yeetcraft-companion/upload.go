@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -24,9 +23,11 @@ const (
 
 // commandIO carries process dependencies for subcommands (swappable in tests).
 type commandIO struct {
-	Stdout   io.Writer
-	Stderr   io.Writer
-	Lookup   func(string) (string, bool)
+	Stdout io.Writer
+	Stderr io.Writer
+	Lookup func(string) (string, bool)
+	// ReadFile reads COMPANION_API_KEY_FILE; nil means config.ReadKeyFile
+	// (size-capped).
 	ReadFile func(string) ([]byte, error)
 	// UploadTuning overrides uploader timing (tests only).
 	UploadTuning *uploader.Config
@@ -57,7 +58,7 @@ func resolveDBPath(flagValue string, lookup func(string) (string, bool)) string 
 // state, so a bad URL or missing credential fails before the database opens.
 func loadUploadConfig(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (config.UploadConfig, error) {
 	if readFile == nil {
-		readFile = os.ReadFile
+		readFile = config.ReadKeyFile
 	}
 	cfg, err := config.LoadUpload(lookup, readFile)
 	if err != nil || !cfg.Enabled {
@@ -79,7 +80,7 @@ func newUploader(db *storage.DB, cfg config.UploadConfig, installationID string,
 		upCfg = *tuning
 	}
 	upCfg.BaseURL = cfg.BaseURL
-	upCfg.APIKey = cfg.APIKey.Reveal()
+	upCfg.APIKey = cfg.APIKey
 	upCfg.InstallationID = installationID
 	upCfg.UserAgent = appName + "/" + appVersion
 	return uploader.New(db, upCfg, uploader.WithLogger(func(format string, args ...any) {
@@ -100,19 +101,17 @@ func openExistingDB(path string, stderr io.Writer) (*storage.DB, int) {
 	return db, exitOK
 }
 
-func newFlags(name string, stderr io.Writer) (*flag.FlagSet, *string) {
-	flags := flag.NewFlagSet(appName+" "+name, flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	dbPath := flags.String("db-path", "", "SQLite database path (default: COMPANION_DB_PATH or ./data/companion.db)")
-	return flags, dbPath
-}
-
 // runStatus prints capture health and sync health separately, read from
 // SQLite so it never reports "synced" from in-memory state.
 func runStatus(ctx context.Context, args []string, cio commandIO) int {
 	flags, dbFlag := newFlags("status", cio.Stderr)
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return exitFailure
+	pos, code, ok := parseFlags(flags, args)
+	if !ok {
+		return code
+	}
+	if len(pos) != 0 {
+		fmt.Fprintln(cio.Stderr, "usage: status [--db-path <path>]")
+		return exitUsage
 	}
 	// Status still works with a broken upload configuration; sync health
 	// reports the problem instead of claiming upload is simply off.
@@ -135,8 +134,13 @@ func runStatus(ctx context.Context, args []string, cio commandIO) int {
 func runRetry(ctx context.Context, args []string, cio commandIO) int {
 	flags, dbFlag := newFlags("retry", cio.Stderr)
 	noSend := flags.Bool("no-send", false, "only mark uploads due; a running companion sends them")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return exitFailure
+	pos, code, ok := parseFlags(flags, args)
+	if !ok {
+		return code
+	}
+	if len(pos) != 0 {
+		fmt.Fprintln(cio.Stderr, "usage: retry [--no-send] [--db-path <path>]")
+		return exitUsage
 	}
 	uploadCfg, err := loadUploadConfig(cio.Lookup, cio.ReadFile)
 	if err != nil {
@@ -185,9 +189,13 @@ func runRetry(ctx context.Context, args []string, cio commandIO) int {
 func runRequeue(ctx context.Context, args []string, cio commandIO) int {
 	flags, dbFlag := newFlags("requeue", cio.Stderr)
 	state := flags.String("state", "", "failed or needs_review")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *state == "" {
+	pos, code, ok := parseFlags(flags, args)
+	if !ok {
+		return code
+	}
+	if len(pos) != 0 || *state == "" {
 		fmt.Fprintln(cio.Stderr, "usage: requeue --state failed|needs_review [--db-path <path>]")
-		return exitFailure
+		return exitUsage
 	}
 	db, code := openExistingDB(resolveDBPath(*dbFlag, cio.Lookup), cio.Stderr)
 	if db == nil {
@@ -219,14 +227,17 @@ func runTransition(ctx context.Context, name string, args []string, cio commandI
 	flags, dbFlag := newFlags(name, cio.Stderr)
 	eventID := flags.String("event", "", "clientEventId (sha256:...)")
 	reason := flags.String("reason", "", "why (required for ignore; stored in the audit log)")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *eventID == "" ||
-		(name == "ignore" && strings.TrimSpace(*reason) == "") {
+	pos, code, ok := parseFlags(flags, args)
+	if !ok {
+		return code
+	}
+	if len(pos) != 0 || *eventID == "" || (name == "ignore" && strings.TrimSpace(*reason) == "") {
 		if name == "ignore" {
 			fmt.Fprintf(cio.Stderr, "usage: ignore --event <clientEventId> --reason <text> [--db-path <path>]\n")
 		} else {
 			fmt.Fprintf(cio.Stderr, "usage: %s --event <clientEventId> [--reason <text>] [--db-path <path>]\n", name)
 		}
-		return exitFailure
+		return exitUsage
 	}
 	db, code := openExistingDB(resolveDBPath(*dbFlag, cio.Lookup), cio.Stderr)
 	if db == nil {
@@ -287,7 +298,15 @@ func writeStatus(ctx context.Context, w io.Writer, db *storage.DB, dbPath string
 		detail += ", next attempt " + sync.NextAttemptAt.Format(time.RFC3339)
 	}
 	if sync.OpenBatches > 0 {
-		detail += fmt.Sprintf(", %d batch awaiting retry", sync.OpenBatches)
+		detail += fmt.Sprintf(", %d batch awaiting retry (%d attempts", sync.OpenBatches, sync.OpenBatchAttempts)
+		if sync.OpenBatchCreatedAt != nil {
+			detail += fmt.Sprintf(", first sent %s, %s ago", sync.OpenBatchCreatedAt.UTC().Format(time.RFC3339),
+				time.Since(*sync.OpenBatchCreatedAt).Truncate(time.Minute))
+		}
+		detail += ")"
+	}
+	if sync.SplitLimit > 0 {
+		detail += fmt.Sprintf(", isolating a 409 event_id_conflict in batches of at most %d", sync.SplitLimit)
 	}
 	fmt.Fprintf(w, "  pending:              %d (%s)\n", pending, detail)
 	fmt.Fprintf(w, "  uploaded:             %d\n", c[storage.UploadStateUploaded])
@@ -300,11 +319,15 @@ func writeStatus(ctx context.Context, w io.Writer, db *storage.DB, dbPath string
 		if sync.LastErrorStatus != "" && sync.LastErrorStatus != "0" {
 			status = "http " + sync.LastErrorStatus + " "
 		}
-		fmt.Fprintf(w, "  last error:           %s%s at %s\n", status, sync.LastErrorCode, formatOptionalTime(sync.LastErrorAt, "unknown"))
+		fmt.Fprintf(w, "  last error:           %s%s at %s\n", status, printable(sync.LastErrorCode), formatOptionalTime(sync.LastErrorAt, "unknown"))
 	}
 	if sync.PausedCode != "" {
-		fmt.Fprintf(w, "  paused:               %s since %s; fix COMPANION_API_KEY / YEETCRAFT_API_BASE_URL, then run `%s retry`\n",
-			sync.PausedCode, formatOptionalTime(sync.PausedAt, "unknown"), appName)
+		fix := "fix COMPANION_API_KEY / YEETCRAFT_API_BASE_URL"
+		if sync.PausedCode == uploader.CodeTLSCertificateInvalid {
+			fix = "the server certificate could not be verified; check the system clock, the URL's host, and any TLS-intercepting proxy or antivirus"
+		}
+		fmt.Fprintf(w, "  paused:               %s since %s; %s, then run `%s retry`\n",
+			printable(sync.PausedCode), formatOptionalTime(sync.PausedAt, "unknown"), fix, appName)
 	}
 	return nil
 }

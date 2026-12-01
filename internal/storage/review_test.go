@@ -311,25 +311,35 @@ func TestResolveEventRef(t *testing.T) {
 	ctx := context.Background()
 	full := mustClientEventID(t, "2026-02-10T18:45:12.123456789Z", 0)
 	for ref, want := range map[string]int64{
-		"1": uploadID, "#2": heldID, full: uploadID, full[:12]: uploadID, "local:held:fixture": heldID,
+		"1": uploadID, "#2": heldID, full: uploadID, full[:len("sha256:")+8]: uploadID,
+		"local:held:fixture": heldID,
 	} {
 		got, err := db.ResolveEventRef(ctx, ref)
 		if err != nil || got != want {
 			t.Errorf("ResolveEventRef(%q) = %d, %v; want %d", ref, got, err, want)
 		}
 	}
-	for _, ref := range []string{"", "99", "sha256", "sha256:ffffffff"} {
+	// Regression (C3-07): the constant scheme does not count toward the 8
+	// characters, so a 1-character ref cannot pick the only matching event.
+	for _, ref := range []string{"", "99", "sha256", "sha256:ffffffff", full[:len("sha256:")+7], "local:held:f", "local:held:fixtur"} {
 		if _, err := db.ResolveEventRef(ctx, ref); !errors.Is(err, ErrEventNotFound) {
 			t.Errorf("ResolveEventRef(%q) err = %v", ref, err)
 		}
 	}
-	other := testEventInput("local:held:fixture-2", "", 0)
-	other.ReviewStatus = ReviewStatusHeld
-	if err := db.Commit(ctx, CommitInput{Run: testRunInput(), Events: []EventInput{other}, File: testFileState(2)}); err != nil {
+	var others []EventInput
+	for _, id := range []string{"local:held:abcdefgh-1", "local:held:abcdefgh-2"} {
+		ev := testEventInput(id, "", 0)
+		ev.ReviewStatus = ReviewStatusHeld
+		others = append(others, ev)
+	}
+	if err := db.Commit(ctx, CommitInput{Run: testRunInput(), Events: others, File: testFileState(2)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ResolveEventRef(ctx, "local:held:fix"); !errors.Is(err, ErrAmbiguousEventRef) {
+	if _, err := db.ResolveEventRef(ctx, "local:held:abcdefgh"); !errors.Is(err, ErrAmbiguousEventRef) {
 		t.Errorf("ambiguous prefix err = %v", err)
+	}
+	if got, err := db.ResolveEventRef(ctx, "local:held:abcdefgh-2"); err != nil || got == heldID {
+		t.Errorf("unique held prefix = %d, %v", got, err)
 	}
 }
 

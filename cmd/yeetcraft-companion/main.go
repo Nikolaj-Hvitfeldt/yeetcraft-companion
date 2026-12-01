@@ -30,7 +30,7 @@ func run(args []string, stderr *os.File) int {
 		if cmd, ok := subcommands[args[0]]; ok {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			return cmd(ctx, args[1:], commandIO{Stdout: os.Stdout, Stderr: stderr, Lookup: os.LookupEnv, ReadFile: os.ReadFile})
+			return cmd(ctx, args[1:], commandIO{Stdout: os.Stdout, Stderr: stderr, Lookup: os.LookupEnv})
 		}
 	}
 

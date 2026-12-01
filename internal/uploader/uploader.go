@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/config"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/storage"
 )
 
@@ -27,6 +28,16 @@ const (
 	DefaultBackoffBase    = 5 * time.Second
 	DefaultBackoffMax     = 15 * time.Minute
 	DefaultMaxRetryAfter  = time.Hour
+	// DefaultMaxBatchAttempts and DefaultMaxBatchAge bound retries of one
+	// batch. Only when both are reached (at least this many attempts, first
+	// sent at least this long ago) does the batch move to needs_review with
+	// local_retry_exhausted, so a batch the server never acknowledges cannot
+	// hold back every later death. Both must hold so that a computer that was
+	// off or offline for a weekend (few attempts, old batch) or a short burst
+	// of fast retries (many attempts, young batch) does not trip it. With the
+	// default backoff, 30 attempts take about 4.5 hours of failures.
+	DefaultMaxBatchAttempts = 30
+	DefaultMaxBatchAge      = 6 * time.Hour
 )
 
 // Backoff is capped exponential backoff with equal jitter.
@@ -58,10 +69,11 @@ func (b Backoff) Delay(attempt int, jitter float64) time.Duration {
 	return half + time.Duration(jitter*float64(d-half))
 }
 
-// Config configures an Uploader. APIKey is never logged.
+// Config configures an Uploader. APIKey is a redacting config.Secret, so
+// printing a Config (or a panic that does) never shows the credential.
 type Config struct {
 	BaseURL        string
-	APIKey         string
+	APIKey         config.Secret
 	InstallationID string
 	UserAgent      string
 	RequestTimeout time.Duration
@@ -70,6 +82,9 @@ type Config struct {
 	IdlePoll       time.Duration
 	Backoff        Backoff
 	MaxRetryAfter  time.Duration
+	// MaxBatchAttempts and MaxBatchAge: see DefaultMaxBatchAttempts.
+	MaxBatchAttempts int
+	MaxBatchAge      time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -96,6 +111,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxRetryAfter <= 0 {
 		c.MaxRetryAfter = DefaultMaxRetryAfter
+	}
+	if c.MaxBatchAttempts <= 0 {
+		c.MaxBatchAttempts = DefaultMaxBatchAttempts
+	}
+	if c.MaxBatchAge <= 0 {
+		c.MaxBatchAge = DefaultMaxBatchAge
 	}
 	return c
 }
@@ -135,6 +156,9 @@ func New(db *storage.DB, cfg Config, opts ...Option) (*Uploader, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Only the client keeps the key: u.cfg is an unexported field, where fmt
+	// would print the Secret's raw value without calling its String method.
+	cfg.APIKey = ""
 	u := &Uploader{
 		db:     db,
 		client: client,
@@ -153,9 +177,20 @@ func New(db *storage.DB, cfg Config, opts ...Option) (*Uploader, error) {
 // Endpoint returns the ingest URL (safe to print).
 func (u *Uploader) Endpoint() string { return u.client.Endpoint() }
 
+// Report results that are not a Disposition string.
+const (
+	// ResultSplit: a multi-event batch got 409 event_id_conflict; its members
+	// went back to pending to be resent in smaller batches.
+	ResultSplit = "split"
+	// ResultRetryExhausted: a batch the server kept failing to acknowledge
+	// moved to needs_review (storage.LocalCodeRetryExhausted).
+	ResultRetryExhausted = "retry_exhausted"
+)
+
 // Report describes one RunOnce pass.
 type Report struct {
-	// Result is "idle", "paused", "busy", or a Disposition string.
+	// Result is "idle", "paused", "busy", a Disposition string, ResultSplit,
+	// or ResultRetryExhausted.
 	Result        string
 	BatchID       string
 	Attempt       int
@@ -171,7 +206,7 @@ type Report struct {
 // find more work immediately.
 func (r Report) Progressed() bool {
 	switch r.Result {
-	case Acknowledged.String(), Review.String(), Reject.String():
+	case Acknowledged.String(), Review.String(), Reject.String(), ResultSplit, ResultRetryExhausted:
 		return true
 	}
 	return false
@@ -205,6 +240,7 @@ func (u *Uploader) RunOnce(ctx context.Context) (Report, error) {
 	}
 	result := u.client.Send(ctx, claimed.Body, u.now())
 	if result.Disposition == Acknowledged {
+		sanitizeResponse(result.Response)
 		if err := checkResponse(claimed, result.Response); err != nil {
 			result = SendResult{Disposition: Retry, HTTPStatus: result.HTTPStatus, Code: CodeInvalidResponse, Message: err.Error()}
 		}
@@ -232,6 +268,20 @@ func (u *Uploader) RunOnce(ctx context.Context) (Report, error) {
 			report.Outcomes[storage.OutcomeAccepted], report.Outcomes[storage.OutcomeDuplicate],
 			report.Outcomes[storage.OutcomeNeedsReview], report.Outcomes[storage.OutcomeRejected])
 	case Retry:
+		if u.retryExhausted(claimed, now, result) {
+			report.Result = ResultRetryExhausted
+			report.Code = storage.LocalCodeRetryExhausted
+			exhausted := storage.BatchFailure{
+				HTTPStatus: result.HTTPStatus,
+				Code:       storage.LocalCodeRetryExhausted,
+				Message: fmt.Sprintf("not acknowledged after %d attempts since %s; last error %s",
+					claimed.Attempt, claimed.CreatedAt.UTC().Format(time.RFC3339), describe(result)),
+			}
+			err = u.db.FailUploadBatch(dbCtx, claimed, now, storage.UploadStateNeedsReview, exhausted)
+			u.logf("upload: batch %s gave up after %d attempts (%s); %d events need review (`review requeue` sends them again)",
+				claimed.BatchID, claimed.Attempt, describe(result), report.Events)
+			break
+		}
 		next := now.Add(u.retryDelay(claimed.Attempt, result))
 		report.NextAttemptAt = next
 		err = u.db.RescheduleUploadBatch(dbCtx, claimed, now, next, failure)
@@ -239,9 +289,24 @@ func (u *Uploader) RunOnce(ctx context.Context) (Report, error) {
 			claimed.BatchID, claimed.Attempt, describe(result), next.Format(time.RFC3339))
 	case Pause:
 		err = u.db.PauseUploads(dbCtx, claimed, now, failure)
-		u.logf("upload: paused after batch %s attempt %d (%s); fix the credential or URL, then run `retry`",
-			claimed.BatchID, claimed.Attempt, describe(result))
+		fix := "fix the credential or URL"
+		if result.Code == CodeTLSCertificateInvalid {
+			fix = "check the server certificate, the system clock, and any TLS-intercepting proxy"
+		}
+		u.logf("upload: paused after batch %s attempt %d (%s); %s, then run `retry`",
+			claimed.BatchID, claimed.Attempt, describe(result), fix)
 	case Review:
+		if result.Code == CodeEventIDConflict && len(claimed.ClientEventIDs) > 1 {
+			// The 409 does not say which event conflicts. Split the batch until
+			// the conflicting event is alone, so the valid deaths still upload
+			// and only that one waits for review.
+			limit := (len(claimed.ClientEventIDs) + 1) / 2
+			report.Result = ResultSplit
+			err = u.db.SplitUploadBatch(dbCtx, claimed, now, limit, failure)
+			u.logf("upload: batch %s conflict (%s); resending its %d events in batches of at most %d to isolate the conflict",
+				claimed.BatchID, describe(result), report.Events, limit)
+			break
+		}
 		err = u.db.FailUploadBatch(dbCtx, claimed, now, storage.UploadStateNeedsReview, failure)
 		u.logf("upload: batch %s conflict (%s); %d events need review", claimed.BatchID, describe(result), report.Events)
 	case Reject:
@@ -254,6 +319,31 @@ func (u *Uploader) RunOnce(ctx context.Context) (Report, error) {
 		err = nil
 	}
 	return report, err
+}
+
+// CodeEventIDConflict is the 409 code for a known clientEventId whose
+// immutable fields differ (contract "Conflicts").
+const CodeEventIDConflict = "event_id_conflict"
+
+// retryExhausted reports whether a Retry outcome should end the batch instead
+// of rescheduling it. A shutdown interruption never counts.
+func (u *Uploader) retryExhausted(claimed *storage.ClaimedBatch, now time.Time, result SendResult) bool {
+	if result.Code == CodeInterrupted || claimed.CreatedAt.IsZero() {
+		return false
+	}
+	return claimed.Attempt >= u.cfg.MaxBatchAttempts && now.Sub(claimed.CreatedAt) >= u.cfg.MaxBatchAge
+}
+
+// sanitizeResponse strips control characters from server-provided strings
+// that are stored and printed (per-event codes and server event IDs).
+func sanitizeResponse(resp *BatchResponse) {
+	if resp == nil {
+		return
+	}
+	for i := range resp.Results {
+		resp.Results[i].Code = SanitizeCode(resp.Results[i].Code)
+		resp.Results[i].ServerEventID = SanitizeCode(resp.Results[i].ServerEventID)
+	}
 }
 
 func (u *Uploader) retryDelay(attempt int, result SendResult) time.Duration {

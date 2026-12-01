@@ -222,6 +222,18 @@ func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
 	if err != nil {
 		return fmt.Errorf("begin migration %d: %w", m.version, err)
 	}
+	// Another process may have applied this migration between migrate's
+	// unlocked version read and this write lock (_txlock=immediate). The
+	// statements are not idempotent (ALTER TABLE ADD COLUMN), so re-check.
+	var current int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("re-read schema version for migration %d: %w", m.version, err)
+	}
+	if current >= m.version {
+		tx.Rollback()
+		return nil
+	}
 	now := time.Now().UTC()
 	if err := m.apply(ctx, tx, now); err != nil {
 		tx.Rollback()

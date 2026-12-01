@@ -49,6 +49,8 @@ type eventSpec struct {
 	Death     string
 	Ordinal   int
 	Encounter int64
+	// Causes replaces the default melee cause when set.
+	Causes []storage.CauseInput
 }
 
 func openDB(t *testing.T) (*storage.DB, string) {
@@ -84,6 +86,13 @@ func seed(t *testing.T, db *storage.DB, specs ...eventSpec) []string {
 			t.Fatal(err)
 		}
 		ids = append(ids, id)
+		causes := s.Causes
+		if causes == nil {
+			causes = []storage.CauseInput{{
+				Rank: 1, SourceType: "melee", CreatureID: 165251, HasCreatureID: true,
+				Amount: 98450, Overkill: 1200, Confidence: "high",
+			}}
+		}
 		events = append(events, storage.EventInput{
 			ClientEventID: id,
 			ClientRunID:   runID,
@@ -92,10 +101,7 @@ func seed(t *testing.T, db *storage.DB, specs ...eventSpec) []string {
 			Ordinal:       s.Ordinal,
 			EncounterID:   s.Encounter,
 			HasEncounter:  s.Encounter > 0,
-			Causes: []storage.CauseInput{{
-				Rank: 1, SourceType: "melee", CreatureID: 165251, HasCreatureID: true,
-				Amount: 98450, Overkill: 1200, Confidence: "high",
-			}},
+			Causes:        causes,
 		})
 	}
 	err := db.Commit(context.Background(), storage.CommitInput{
@@ -450,19 +456,27 @@ func TestAuthFailurePausesUntilRetryNow(t *testing.T) {
 }
 
 func TestConflictMovesBatchToNeedsReview(t *testing.T) {
-	for _, code := range []string{"batch_conflict", "event_id_conflict"} {
-		t.Run(code, func(t *testing.T) {
+	for _, tc := range []struct {
+		code  string
+		specs []eventSpec
+	}{
+		// batch_conflict is about the batchId, not one event: whole batch.
+		{code: "batch_conflict", specs: twoDeaths()},
+		// A single-event batch with event_id_conflict needs no isolation.
+		{code: "event_id_conflict", specs: twoDeaths()[:1]},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
 			db, _ := openDB(t)
-			ids := seed(t, db, twoDeaths()...)
+			ids := seed(t, db, tc.specs...)
 			mock := newMockIngest(t)
-			mock.before = failFirst(http.StatusConflict, code, nil)
+			mock.before = failFirst(http.StatusConflict, tc.code, nil)
 			u := newTestUploader(t, db, mock.srv.URL, newClock(), &logBuffer{}, nil)
 
-			if r := mustRun(t, u); r.Result != "needs_review" || r.Code != code {
+			if r := mustRun(t, u); r.Result != "needs_review" || r.Code != tc.code {
 				t.Fatalf("report = %+v", r)
 			}
 			for _, id := range ids {
-				if rec := upload(t, db, id); rec.State != storage.UploadStateNeedsReview || rec.LastErrorCode != code || rec.LastHTTPStatus != 409 {
+				if rec := upload(t, db, id); rec.State != storage.UploadStateNeedsReview || rec.LastErrorCode != tc.code || rec.LastHTTPStatus != 409 {
 					t.Fatalf("upload = %+v", rec)
 				}
 			}
@@ -473,6 +487,9 @@ func TestConflictMovesBatchToNeedsReview(t *testing.T) {
 	}
 }
 
+// X-01: the server rejects the whole batch with event_id_conflict and does not
+// say which event conflicts. The companion splits the batch until the
+// conflicting event is alone; only it needs review and the rest upload.
 func TestEventIDConflictFromRealFingerprintMismatch(t *testing.T) {
 	db, _ := openDB(t)
 	ids := seed(t, db, twoDeaths()...)
@@ -482,11 +499,72 @@ func TestEventIDConflictFromRealFingerprintMismatch(t *testing.T) {
 	mock.preload(altered)
 
 	u := newTestUploader(t, db, mock.srv.URL, newClock(), &logBuffer{}, nil)
-	if r := mustRun(t, u); r.Result != "needs_review" || r.Code != "event_id_conflict" {
+	if r := mustRun(t, u); r.Result != ResultSplit || r.Code != "event_id_conflict" {
 		t.Fatalf("report = %+v", r)
 	}
-	if rec := upload(t, db, ids[1]); rec.State != storage.UploadStateNeedsReview {
+	if r := mustRun(t, u); r.Result != "needs_review" || r.Events != 1 {
+		t.Fatalf("isolated conflict = %+v", r)
+	}
+	if r := mustRun(t, u); r.Result != "acknowledged" || r.Events != 1 {
+		t.Fatalf("innocent event = %+v", r)
+	}
+	if rec := upload(t, db, ids[0]); rec.State != storage.UploadStateNeedsReview || rec.LastErrorCode != "event_id_conflict" {
+		t.Fatalf("conflicting event = %+v", rec)
+	}
+	if rec := upload(t, db, ids[1]); rec.State != storage.UploadStateUploaded {
 		t.Fatalf("innocent batch member = %+v", rec)
+	}
+}
+
+func TestEventIDConflictIsIsolatedInALargeBatch(t *testing.T) {
+	db, _ := openDB(t)
+	var specs []eventSpec
+	for i := 0; i < 7; i++ {
+		specs = append(specs, eventSpec{GUID: testGUID, Death: fmt.Sprintf("2026-02-10T18:%02d:00.000000000Z", 40+i)})
+	}
+	ids := seed(t, db, specs...)
+	mock := newMockIngest(t)
+	candidates := loadCandidates(t, db)
+	altered := EventFromCandidate(candidates[4])
+	altered.Encounter = &Encounter{EncounterID: 9999}
+	mock.preload(altered)
+	u := newTestUploader(t, db, mock.srv.URL, newClock(), &logBuffer{}, nil)
+
+	reports, err := u.Drain(context.Background(), 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := reports[len(reports)-1]; last.Result != "idle" {
+		t.Fatalf("drain did not finish: %+v", reports)
+	}
+	for i, id := range ids {
+		want := storage.UploadStateUploaded
+		if i == 4 {
+			want = storage.UploadStateNeedsReview
+		}
+		if rec := upload(t, db, id); rec.State != want {
+			t.Errorf("event %d = %s, want %s", i, rec.State, want)
+		}
+	}
+	// 7 (409) → 4 ok + 3 (409) → 2 (409) → 1 (409, held) + 1 ok + 1 ok.
+	if n := mock.requestCount(); n != 7 {
+		t.Fatalf("requests = %d, want 7", n)
+	}
+	seen := map[string]bool{}
+	for i := 0; i < mock.requestCount(); i++ {
+		if seen[mock.request(i).BatchID] {
+			t.Fatalf("batchId reused across split batches")
+		}
+		seen[mock.request(i).BatchID] = true
+	}
+	if s := syncStatus(t, db); s.SplitLimit != 0 {
+		t.Fatalf("split still active after isolation: %+v", s)
+	}
+	// New deaths batch normally again.
+	more := seed(t, db, eventSpec{GUID: testGUID, Death: "2026-02-10T19:30:00.000000000Z"}, eventSpec{GUID: testGUID, Death: "2026-02-10T19:31:00.000000000Z"})
+	u2 := newTestUploader(t, db, mock.srv.URL, &fakeClock{t: time.Now().UTC().Add(time.Second)}, &logBuffer{}, nil)
+	if r := mustRun(t, u2); r.Result != "acknowledged" || r.Events != len(more) {
+		t.Fatalf("after isolation = %+v", r)
 	}
 }
 

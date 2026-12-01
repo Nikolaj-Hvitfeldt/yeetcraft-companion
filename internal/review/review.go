@@ -148,6 +148,9 @@ func explainCode(code, disposition string) Reason {
 	case "event_id_conflict":
 		r.Summary = "the server already has this event ID with different immutable fields (HTTP 409)"
 		r.Next = "check the event on the website; requeue sends it again, ignore keeps it local"
+	case storage.LocalCodeRetryExhausted:
+		r.Summary = "the server kept failing to acknowledge its batch, so the companion stopped retrying it to let later deaths upload"
+		r.Next = "check `status` and the server; requeue sends it again in a new batch, ignore keeps it local"
 	case storage.LocalCodeNotQueued:
 		r.Summary = "pending event without an outbox row (should not happen)"
 		r.Next = "report this; the event is kept locally"

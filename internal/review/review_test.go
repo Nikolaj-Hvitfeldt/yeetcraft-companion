@@ -82,6 +82,7 @@ func TestExplain(t *testing.T) {
 		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: "unknown_character"}, "no Yeetcraft character", "comes back as duplicate"},
 		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: storage.LocalCodeEncounterUnknown}, "encounter", "recapture"},
 		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: "event_id_conflict"}, "409", "website"},
+		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: storage.LocalCodeRetryExhausted}, "stopped retrying", "requeue"},
 		{storage.ReviewItem{Disposition: storage.DispositionFailed, Code: "local_invalid_amount"}, "local contract validation", "requeue"},
 		{storage.ReviewItem{Disposition: storage.DispositionFailed, Code: "invalid_ordinal"}, "rejected", "requeue"},
 		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: "something_new"}, "something_new", "requeue"},

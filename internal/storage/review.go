@@ -436,8 +436,28 @@ func (db *DB) ReviewCounts(ctx context.Context) (map[string]int, error) {
 	return out, nil
 }
 
+// Event ID schemes that every stored clientEventId starts with. A prefix ref
+// must carry minRefPrefixChars after the scheme, so the constant scheme text
+// does not count toward the uniqueness rule.
+const (
+	contractEventIDScheme = "sha256:"
+	heldEventIDScheme     = "local:held:"
+	minRefPrefixChars     = 8
+)
+
+// significantRefChars counts the characters of ref after a known ID scheme.
+func significantRefChars(ref string) int {
+	for _, scheme := range []string{heldEventIDScheme, contractEventIDScheme} {
+		if strings.HasPrefix(ref, scheme) {
+			return len(ref) - len(scheme)
+		}
+	}
+	return len(ref)
+}
+
 // ResolveEventRef finds one event by local numeric ID, full clientEventId, or
-// a unique clientEventId prefix of at least 8 characters.
+// a unique clientEventId prefix with at least 8 characters after the
+// "sha256:" or "local:held:" scheme.
 func (db *DB) ResolveEventRef(ctx context.Context, ref string) (int64, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -462,8 +482,9 @@ func (db *DB) ResolveEventRef(ctx context.Context, ref string) (int64, error) {
 	if err != sql.ErrNoRows {
 		return 0, fmt.Errorf("resolve event: %w", err)
 	}
-	if len(ref) < 8 {
-		return 0, fmt.Errorf("%w: %s", ErrEventNotFound, ref)
+	if significantRefChars(ref) < minRefPrefixChars {
+		return 0, fmt.Errorf("%w: %s (a prefix needs %d+ characters after %q or %q)",
+			ErrEventNotFound, ref, minRefPrefixChars, contractEventIDScheme, heldEventIDScheme)
 	}
 	rows, err := db.sql.QueryContext(ctx, `SELECT id FROM events WHERE substr(client_event_id, 1, ?) = ? LIMIT 2`, len(ref), ref)
 	if err != nil {

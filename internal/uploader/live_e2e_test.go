@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/config"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/session"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/storage"
 )
@@ -94,7 +95,7 @@ func seedLive(t *testing.T, db *storage.DB, encounter int64, minutes ...int) []s
 
 func (s liveServer) uploader(t *testing.T, db *storage.DB, clock *fakeClock) *Uploader {
 	t.Helper()
-	u, err := New(db, Config{BaseURL: s.baseURL, APIKey: s.key, RequestTimeout: 10 * time.Second}, WithClock(clock.Now))
+	u, err := New(db, Config{BaseURL: s.baseURL, APIKey: config.Secret(s.key), RequestTimeout: 10 * time.Second}, WithClock(clock.Now))
 	if err != nil {
 		t.Fatal(err)
 	}
