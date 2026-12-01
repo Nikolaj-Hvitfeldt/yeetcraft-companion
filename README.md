@@ -25,8 +25,8 @@ review merged. Phase 2 (headless capture), Phase 4 (upload queue), and Phase 5
 fixes ([docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md)). The
 uploader was verified end to end against Yeetcraft's Phase 3 ingest on a local
 server. Phase 6 adds a Windows desktop app (Wails) around the same core
-([docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md)); its clean-machine test is
-still open.** The repository contains a bounded streaming V22 parser, source-backed
+([docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md)); it runs on the owner's
+PC only for now, so its clean-machine test is waived.** The repository contains a bounded streaming V22 parser, source-backed
 typed parsing for selected damage and metadata events, fail-closed tracked-character
 configuration, death detection with contract ID recipes, local SQLite persistence,
 combat-log tailing with restart/truncation/rotation handling, the headless
@@ -80,8 +80,9 @@ not an MVP gate.
 - Run against the deployed (Render) Yeetcraft backend. Yeetcraft keeps
   companion writes off in production until its ingest migration is applied to
   the hosted database.
-- Clean-machine test of the installer (Phase 6 exit criterion; steps in
-  [docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md#clean-machine-test-exit-criterion-still-open))
+- Clean-machine test of the installer (waived while the app runs only on the
+  owner's PC; needed before sharing it, steps in
+  [docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md#clean-machine-test-waived-for-now))
 - Code signing, auto-update, autostart (deferred)
 - WoW addon integration (deferred)
 

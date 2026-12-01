@@ -3,8 +3,9 @@
 > **Status:** implemented on the Phase 6 branch (PR #12). The executable was
 > smoke-tested locally against Yeetcraft `dev` (`fcc5640`) on a local test
 > database; the installer is built and install/upgrade/uninstall-checked in CI.
-> **The clean-machine exit criterion is still open**: see
-> [Clean-machine test](#clean-machine-test-exit-criterion-still-open).
+> **The clean-machine exit criterion was waived by the owner on 2026-12-01**:
+> the app runs only on the owner's own PC for now. The steps are kept for when
+> it is shared: see [Clean-machine test](#clean-machine-test-waived-for-now).
 
 Phase 6 packages the proven headless core as a minimal Windows desktop app.
 It is an operational dashboard (plan §12), not a second website: it makes
@@ -228,10 +229,14 @@ downloaded portable NSIS was refused by the session's safety rules. The
 installer is therefore built and install/upgrade/uninstall-checked in CI only,
 and the interactive uninstall page (data checkbox) is untested.
 
-## Clean-machine test (exit criterion, still open)
+## Clean-machine test (waived for now)
 
-Windows Sandbox is not enabled on the development PC (enabling it needs an
-administrator and a reboot). Owner steps:
+**Decision (owner, 2026-12-01):** not required while the app runs only on the
+owner's own PC. That PC is covered by the local smoke test above and CI's
+install / upgrade / uninstall check. Run these steps before sharing the
+installer with anyone else (for example guildmates). Windows Sandbox is not
+enabled on the development PC (enabling it needs an administrator and a
+reboot). Steps:
 
 1. Enable Windows Sandbox once (admin PowerShell, then reboot):
    `Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All`.
@@ -261,11 +266,14 @@ administrator and a reboot). Owner steps:
    and `cmdkey /list:YeetcraftCompanion*` remain), reinstall (data is picked
    up again), then uninstall **with** the checkbox (both are gone).
 
-Record the result in the PR; this closes the Phase 6 exit criterion
-(plan §8 table: "Clean-machine test succeeds without developer tooling").
+When it is run, record the result in the release notes; it is the plan's
+Phase 6 exit criterion ("Clean-machine test succeeds without developer
+tooling"), deferred until the app is distributed.
 
 ## Open questions and follow-ups
 
+- **Clean-machine test** waived while the app runs only on the owner's PC;
+  run it before distributing the installer.
 - **Hosted backend.** Untested against Render until Yeetcraft applies the
   ingest migration there (unchanged from Phase 4).
 - **Autostart** with Windows is not implemented (`--minimized` exists for it).
