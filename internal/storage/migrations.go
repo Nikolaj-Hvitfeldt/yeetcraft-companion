@@ -7,13 +7,23 @@ import (
 	"time"
 )
 
-const currentSchemaVersion = 1
+// currentSchemaVersion is the newest local schema this build understands.
+const currentSchemaVersion = 2
 
-var migrationStatements = []string{
-	`CREATE TABLE IF NOT EXISTS schema_migrations (
-		version INTEGER PRIMARY KEY,
-		applied_at TEXT NOT NULL
-	)`,
+// migration upgrades the schema from version-1 to version inside one transaction.
+type migration struct {
+	version int
+	apply   func(ctx context.Context, tx *sql.Tx, now time.Time) error
+}
+
+var migrations = []migration{
+	{version: 1, apply: execStatements(v1Statements)},
+	{version: 2, apply: migrateV2UploadOutbox},
+}
+
+// v1Statements is the Phase 2 capture schema. Statements are idempotent so a
+// database created before versioned migrations still upgrades cleanly.
+var v1Statements = []string{
 	`CREATE TABLE IF NOT EXISTS files (
 		id INTEGER PRIMARY KEY,
 		path TEXT NOT NULL,
@@ -72,34 +82,135 @@ var migrationStatements = []string{
 	)`,
 }
 
-func migrate(ctx context.Context, db *sql.DB) error {
-	for _, stmt := range migrationStatements {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("apply migration statement: %w", err)
-		}
-	}
+// v2Statements add the Phase 4 upload outbox. Encounter context is persisted
+// on events because it is part of the server's immutable event fingerprint.
+var v2Statements = []string{
+	`ALTER TABLE events ADD COLUMN encounter_id INTEGER`,
+	`ALTER TABLE events ADD COLUMN encounter_known INTEGER NOT NULL DEFAULT 0`,
+	`CREATE TABLE upload_batches (
+		batch_id TEXT PRIMARY KEY,
+		body TEXT NOT NULL,
+		event_count INTEGER NOT NULL,
+		state TEXT NOT NULL CHECK (state IN ('open', 'acknowledged', 'failed')),
+		attempts INTEGER NOT NULL DEFAULT 0,
+		next_attempt_at TEXT NOT NULL,
+		last_attempt_at TEXT,
+		last_http_status INTEGER NOT NULL DEFAULT 0,
+		last_error_code TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL,
+		completed_at TEXT
+	)`,
+	`CREATE TABLE uploads (
+		event_id INTEGER PRIMARY KEY REFERENCES events(id),
+		client_event_id TEXT NOT NULL UNIQUE,
+		state TEXT NOT NULL CHECK (state IN ('pending', 'uploading', 'uploaded', 'failed', 'needs_review', 'ignored')),
+		batch_id TEXT REFERENCES upload_batches(batch_id),
+		batch_position INTEGER,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		next_attempt_at TEXT NOT NULL,
+		lease_expires_at TEXT,
+		last_attempt_at TEXT,
+		last_http_status INTEGER NOT NULL DEFAULT 0,
+		last_error_code TEXT NOT NULL DEFAULT '',
+		last_error_message TEXT NOT NULL DEFAULT '',
+		outcome TEXT NOT NULL DEFAULT '',
+		outcome_code TEXT NOT NULL DEFAULT '',
+		server_event_id TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		uploaded_at TEXT
+	)`,
+	`CREATE INDEX uploads_state_due ON uploads(state, next_attempt_at)`,
+	`CREATE INDEX uploads_batch ON uploads(batch_id, batch_position)`,
+	`CREATE INDEX upload_batches_state ON upload_batches(state, created_at)`,
+}
 
-	var version int
-	err := db.QueryRowContext(ctx, `SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1`).Scan(&version)
-	if err == sql.ErrNoRows {
-		_, err = db.ExecContext(ctx,
-			`INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
-			currentSchemaVersion,
-			time.Now().UTC().Format(time.RFC3339Nano),
+func migrateV2UploadOutbox(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	if err := execStatements(v2Statements)(ctx, tx, now); err != nil {
+		return err
+	}
+	// Events captured before v2 have no persisted encounter context. Sending
+	// them with a guessed encounter would freeze a wrong immutable fingerprint
+	// on the server, so they wait for local review instead.
+	stamp := formatUploadTime(now)
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO uploads(
+			event_id, client_event_id, state, next_attempt_at,
+			last_error_code, last_error_message, created_at, updated_at
 		)
-		if err != nil {
-			return fmt.Errorf("record schema version: %w", err)
+		SELECT id, client_event_id, ?, ?, ?, ?, ?, ?
+		FROM events
+		WHERE review_status = ? AND client_event_id LIKE 'sha256:%'
+	`,
+		UploadStateNeedsReview, stamp,
+		LocalCodeEncounterUnknown, "captured before encounter context was persisted; rescan the combat log to upload",
+		stamp, stamp,
+		ReviewStatusPending,
+	)
+	if err != nil {
+		return fmt.Errorf("backfill upload outbox: %w", err)
+	}
+	return nil
+}
+
+func execStatements(statements []string) func(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	return func(ctx context.Context, tx *sql.Tx, _ time.Time) error {
+		for _, stmt := range statements {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("apply migration statement: %w", err)
+			}
 		}
 		return nil
 	}
+}
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		applied_at TEXT NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	var version int
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version)
 	if err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
 	if version > currentSchemaVersion {
 		return fmt.Errorf("database schema version %d is newer than supported %d", version, currentSchemaVersion)
 	}
-	if version < currentSchemaVersion {
-		return fmt.Errorf("unsupported schema upgrade from %d to %d", version, currentSchemaVersion)
+
+	for _, m := range migrations {
+		if m.version <= version {
+			continue
+		}
+		if err := applyMigration(ctx, db, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migration %d: %w", m.version, err)
+	}
+	now := time.Now().UTC()
+	if err := m.apply(ctx, tx, now); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("migration %d: %w", m.version, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
+		m.version, now.Format(time.RFC3339Nano),
+	); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("record schema version %d: %w", m.version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migration %d: %w", m.version, err)
 	}
 	return nil
 }

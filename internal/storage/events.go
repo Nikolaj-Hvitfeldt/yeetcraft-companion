@@ -38,7 +38,12 @@ type EventInput struct {
 	Category      string
 	Confidence    string
 	PayloadJSON   string
-	Causes        []CauseInput
+	// EncounterID is the journal encounter active at death; HasEncounter is
+	// false for trash deaths. Both are part of the server's immutable event
+	// fingerprint, so capture records them before the event can upload.
+	EncounterID  int64
+	HasEncounter bool
+	Causes       []CauseInput
 }
 
 // EventRecord is a persisted death event with its deterministic client_event_id.
@@ -55,7 +60,11 @@ type EventRecord struct {
 	Confidence    string
 	PayloadJSON   string
 	CreatedAt     time.Time
-	Causes        []CauseRecord
+	EncounterID   int64
+	HasEncounter  bool
+	// EncounterKnown is false for events captured before schema v2.
+	EncounterKnown bool
+	Causes         []CauseRecord
 }
 
 // CauseRecord is a persisted ranked cause for an event.
@@ -86,7 +95,8 @@ func (db *DB) CountEvents(ctx context.Context) (int, error) {
 func (db *DB) GetEventByClientEventID(ctx context.Context, clientEventID string) (*EventRecord, error) {
 	row := db.sql.QueryRowContext(ctx, `
 		SELECT id, client_event_id, run_id, character_guid, death_instant, ordinal,
-		       hold_reason, review_status, category, confidence, payload_json, created_at
+		       hold_reason, review_status, category, confidence, payload_json, created_at,
+		       encounter_id, encounter_known
 		FROM events
 		WHERE client_event_id = ?
 	`, clientEventID)
@@ -102,7 +112,8 @@ func (db *DB) GetEventByClientEventID(ctx context.Context, clientEventID string)
 func (db *DB) ListEventsByRunID(ctx context.Context, runID int64) ([]EventRecord, error) {
 	rows, err := db.sql.QueryContext(ctx, `
 		SELECT id, client_event_id, run_id, character_guid, death_instant, ordinal,
-		       hold_reason, review_status, category, confidence, payload_json, created_at
+		       hold_reason, review_status, category, confidence, payload_json, created_at,
+		       encounter_id, encounter_known
 		FROM events
 		WHERE run_id = ?
 		ORDER BY death_instant, ordinal
@@ -143,11 +154,17 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, runID int64, input EventInpu
 	}
 	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
 
+	var encounterID sql.NullInt64
+	if input.HasEncounter {
+		encounterID = sql.NullInt64{Int64: input.EncounterID, Valid: true}
+	}
+
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO events(
 			client_event_id, run_id, character_guid, death_instant, ordinal,
-			hold_reason, review_status, category, confidence, payload_json, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			hold_reason, review_status, category, confidence, payload_json, created_at,
+			encounter_id, encounter_known
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
 		ON CONFLICT(client_event_id) DO NOTHING
 	`,
 		input.ClientEventID,
@@ -161,6 +178,7 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, runID int64, input EventInpu
 		input.Confidence,
 		input.PayloadJSON,
 		createdAt,
+		encounterID,
 	)
 	if err != nil {
 		return 0, false, fmt.Errorf("insert event: %w", err)
@@ -182,6 +200,13 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, runID int64, input EventInpu
 
 	for _, cause := range input.Causes {
 		if err := insertCauseTx(ctx, tx, eventID, cause); err != nil {
+			return 0, false, err
+		}
+	}
+	// Outbox: the upload row commits atomically with the event, so a crash can
+	// never leave a persisted death that the uploader does not know about.
+	if input.ReviewStatus == ReviewStatusPending && isContractEventID(input.ClientEventID) {
+		if err := enqueueUploadTx(ctx, tx, eventID, input.ClientEventID, time.Now().UTC()); err != nil {
 			return 0, false, err
 		}
 	}
@@ -273,6 +298,8 @@ func scanEvent(row interface {
 }) (*EventRecord, error) {
 	var rec EventRecord
 	var createdAt string
+	var encounterID sql.NullInt64
+	var encounterKnown int
 	if err := row.Scan(
 		&rec.ID,
 		&rec.ClientEventID,
@@ -286,6 +313,8 @@ func scanEvent(row interface {
 		&rec.Confidence,
 		&rec.PayloadJSON,
 		&createdAt,
+		&encounterID,
+		&encounterKnown,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -297,6 +326,11 @@ func scanEvent(row interface {
 		return nil, fmt.Errorf("parse event created_at: %w", err)
 	}
 	rec.CreatedAt = parsed
+	if encounterID.Valid {
+		rec.EncounterID = encounterID.Int64
+		rec.HasEncounter = true
+	}
+	rec.EncounterKnown = encounterKnown != 0
 	return &rec, nil
 }
 
