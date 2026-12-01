@@ -2,8 +2,10 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,5 +151,22 @@ func TestReadKeyFileIsCapped(t *testing.T) {
 	}
 	if _, err := ReadKeyFile(filepath.Join(dir, "missing.txt")); err == nil {
 		t.Fatal("missing file must fail")
+	}
+}
+
+func TestSecretIsRedactedInSlogAndJSON(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef-secret"
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	logger.Info("x", "key", Secret(key), "cfg", UploadConfig{Enabled: true, APIKey: Secret(key)})
+	logger.Info("y", slog.Any("key", Secret(key)))
+	b, err := json.Marshal(UploadConfig{APIKey: Secret(key)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{buf.String(), string(b)} {
+		if strings.Contains(out, key) {
+			t.Fatalf("secret leaked: %s", out)
+		}
 	}
 }
