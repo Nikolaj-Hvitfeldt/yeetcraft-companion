@@ -290,6 +290,70 @@ func TestHeldDeathsSurviveRestartWithStableIDs(t *testing.T) {
 	if len(again) != 2 || again[0].ClientEventID != held[0].ClientEventID || again[1].ClientEventID != held[1].ClientEventID {
 		t.Fatalf("fresh IDs %v differ from incremental %v", again, held)
 	}
+
+	// The same log read again from a copy (new file identity) into the same
+	// database must not duplicate held deaths, just as contract events dedupe.
+	content, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath := writeTestLog(t, dir, "WoWCombatLog-copy.txt", string(content))
+	if code := captureOnce(t, copyPath, dbPath, env, io.Discard); code != exitOK {
+		t.Fatal("capture of the copy failed")
+	}
+	if n := len(itemsByGUID(t, db)[guidAlpha]); n != 2 {
+		t.Fatalf("held deaths after re-reading a copy = %d, want 2", n)
+	}
+}
+
+func TestBulkIgnoreByCodeMatchesCompositeCodesAndSkipsFailed(t *testing.T) {
+	ingest := newReviewIngest(t)
+	ingest.set(func(f *reviewIngest) {
+		f.outcomes[guidAlpha] = [2]string{"needs_review", "unknown_character"}
+		f.outcomes[guidBeta] = [2]string{"rejected", "unknown_character"}
+	})
+	dir := t.TempDir()
+	logPath := writeTestLog(t, dir, "WoWCombatLog.txt", logHeader+startLine(1)+
+		spellHitLine(2, guidAlpha)+deathLine(2, guidAlpha)+spellHitLine(3, guidBeta)+deathLine(3, guidBeta))
+	dbPath := filepath.Join(dir, "companion.db")
+	env := partyEnv(ingest.srv.URL)
+	// Held deaths with a composite code (run_context_incomplete;
+	// missing_log_timezone) come from a timezone-less capture with no run.
+	tzLog := writeTestLog(t, dir, "WoWCombatLog-tz.txt", logHeader+deathLine(10, guidGamma)+deathLine(11, guidGamma))
+	tzEnv := partyEnv("")
+	tzEnv["WOW_LOG_TIMEZONE"] = ""
+	if code := captureOnce(t, tzLog, dbPath, tzEnv, io.Discard); code != exitOK {
+		t.Fatalf("tz-less capture exit %d", code)
+	}
+	if code := captureOnce(t, logPath, dbPath, env, io.Discard); code != exitOK {
+		t.Fatalf("capture exit %d", code)
+	}
+
+	db := openDB(t, dbPath)
+	out, errOut, code := runCLI(t, runReview, []string{"ignore", "--code", "run_context_incomplete", "--reason", "open world", "--db-path", dbPath}, env)
+	if code != exitOK {
+		t.Fatalf("bulk ignore by composite part: exit %d %s%s", code, out, errOut)
+	}
+	for _, it := range itemsByGUID(t, db)[guidGamma] {
+		if it.Disposition != storage.DispositionIgnored || !strings.Contains(it.Code, ";") {
+			t.Fatalf("gamma = %s %q", it.Disposition, it.Code)
+		}
+	}
+	// beta is failed with the same code; ignore is not allowed from failed,
+	// so it is skipped instead of aborting the bulk action.
+	if _, errOut, code := runCLI(t, runReview, []string{"ignore", "--code", "unknown_character", "--reason", "x", "--db-path", dbPath}, env); code != exitOK {
+		t.Fatalf("bulk ignore with a failed match: %s", errOut)
+	}
+	byGUID := itemsByGUID(t, db)
+	if byGUID[guidAlpha][0].Disposition != storage.DispositionIgnored || byGUID[guidBeta][0].Disposition != storage.DispositionFailed {
+		t.Fatalf("alpha %s, beta %s", byGUID[guidAlpha][0].Disposition, byGUID[guidBeta][0].Disposition)
+	}
+
+	// A mistyped state is an error, not an empty queue.
+	if _, errOut, code := runCLI(t, runReview, []string{"list", "--state", "needs-review", "--db-path", dbPath}, env); code == exitOK || !strings.Contains(errOut, "unknown state") {
+		t.Fatalf("invalid --state: exit %d %s", code, errOut)
+	}
+	assertNoSilentLoss(t, db)
 }
 
 // Regression: without WOW_LOG_TIMEZONE a timezone-less log could not bind
@@ -508,7 +572,8 @@ func TestReviewActionsAreAuditedAndFollowTheStateMachine(t *testing.T) {
 		{args: []string{"ignore", id(alpha), "--reason", "again"}, ok: false, check: alpha, want: storage.DispositionIgnored, message: "ignore from ignored"},
 		{args: []string{"restore", alpha.ClientEventID[:16]}, ok: true, check: alpha, want: storage.DispositionPending},
 		{args: []string{"restore", id(alpha)}, ok: false, check: alpha, want: storage.DispositionPending},
-		{args: []string{"requeue", id(beta), "--reason", "server fixed"}, ok: true, check: beta, want: storage.DispositionPending},
+		// The same item named twice (number and clientEventId) acts once.
+		{args: []string{"requeue", id(beta), beta.ClientEventID, "--reason", "server fixed"}, ok: true, check: beta, want: storage.DispositionPending},
 		{args: []string{"requeue", id(gamma)}, ok: false, check: gamma, want: storage.DispositionHeld, message: "no canonical event ID"},
 		{args: []string{"ignore", "--code", "run_context_incomplete", "--reason", "open world"}, ok: true, check: gamma, want: storage.DispositionIgnored},
 		{args: []string{"restore", id(gamma)}, ok: true, check: gamma, want: storage.DispositionHeld},
@@ -532,6 +597,9 @@ func TestReviewActionsAreAuditedAndFollowTheStateMachine(t *testing.T) {
 		t.Fatal("legacy ignore without --reason succeeded")
 	}
 
+	if betaHistory, _ := db.ListReviewActions(context.Background(), beta.EventID); len(betaHistory) != 1 {
+		t.Fatalf("beta history = %+v, want one requeue", betaHistory)
+	}
 	history, err := db.ListReviewActions(context.Background(), alpha.EventID)
 	if err != nil || len(history) != 2 {
 		t.Fatalf("alpha history = %+v, %v", history, err)

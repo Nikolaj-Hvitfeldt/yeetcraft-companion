@@ -66,10 +66,15 @@ func runReviewList(ctx context.Context, args []string, cio commandIO) int {
 	flags, dbFlag := newFlags("review list", cio.Stderr)
 	state := flags.String("state", "", "only this state: held, needs_review, failed, ignored, pending, uploaded, …")
 	all := flags.Bool("all", false, "every captured event, including uploaded and ignored")
-	hints := flags.Bool("hints", false, "events with a low-confidence cause or a possible_yeet hint (any state except ignored)")
+	hints := flags.Bool("hints", false, "outbox events (not held or ignored) with a low-confidence cause or a possible_yeet hint")
 	pos, err := parseInterleaved(flags, args)
 	if err != nil || len(pos) != 0 {
 		fmt.Fprintln(cio.Stderr, reviewUsage)
+		return exitFailure
+	}
+	if *state != "" && !storage.ValidDisposition(*state) {
+		// A typo must not look like an empty queue.
+		fmt.Fprintf(cio.Stderr, "review list: unknown state %q (one of: %s)\n", *state, strings.Join(storage.AllDispositions, ", "))
 		return exitFailure
 	}
 	db, code := openExistingDB(resolveDBPath(*dbFlag, cio.Lookup), cio.Stderr)
@@ -82,7 +87,9 @@ func runReviewList(ctx context.Context, args []string, cio commandIO) int {
 	switch {
 	case *state != "":
 		filter.Dispositions = []string{*state}
-	case *all, *hints:
+	case *hints:
+		filter.Dispositions = review.HintDispositions
+	case *all:
 	default:
 		filter.Dispositions = storage.AttentionDispositions
 	}
@@ -94,7 +101,7 @@ func runReviewList(ctx context.Context, args []string, cio commandIO) int {
 	if *hints {
 		var kept []storage.ReviewItem
 		for _, it := range items {
-			if it.Disposition == storage.DispositionIgnored {
+			if !review.Hintable(it) {
 				continue
 			}
 			if a := review.Assess(it); a.Confidence == review.ConfidenceLow || a.PossibleYeet {
@@ -110,7 +117,7 @@ func runReviewList(ctx context.Context, args []string, cio commandIO) int {
 	case *state != "" || *all:
 		fmt.Fprintf(cio.Stdout, "Events: %d\n", len(items))
 	default:
-		s := review.Summarize(items)
+		s := review.Summarize(review.CountDispositions(items), nil)
 		if len(items) == 0 {
 			fmt.Fprintln(cio.Stdout, "Review queue: nothing needs review")
 			return exitOK
@@ -303,27 +310,35 @@ func runReviewAction(ctx context.Context, action string, args []string, cio comm
 
 	var inputs []storage.ReviewActionInput
 	if bulk {
-		items, err := db.ListReviewItems(ctx, storage.ReviewFilter{Dispositions: storage.AttentionDispositions})
+		// Only dispositions ignore is allowed from, so one failed item with
+		// the same code cannot abort the whole bulk action. Composite hold
+		// reasons match on any part.
+		items, err := db.ListReviewItems(ctx, storage.ReviewFilter{Dispositions: storage.IgnorableDispositions})
 		if err != nil {
 			fmt.Fprintf(cio.Stderr, "review %s: %v\n", action, err)
 			return exitFailure
 		}
 		for _, it := range items {
-			if it.Code == *codeFilter {
+			if it.HasCode(*codeFilter) {
 				inputs = append(inputs, storage.ReviewActionInput{EventID: it.EventID, Action: action, Reason: *reason})
 			}
 		}
 		if len(inputs) == 0 {
-			fmt.Fprintf(cio.Stdout, "review %s: no item needing review has code %s\n", action, *codeFilter)
+			fmt.Fprintf(cio.Stdout, "review %s: no held or needs_review item has code %s\n", action, *codeFilter)
 			return exitOK
 		}
 	} else {
+		seen := map[int64]bool{}
 		for _, ref := range refs {
 			id, err := db.ResolveEventRef(ctx, ref)
 			if err != nil {
 				fmt.Fprintf(cio.Stderr, "review %s: %v\n", action, err)
 				return exitFailure
 			}
+			if seen[id] {
+				continue // the same item named twice (number and clientEventId) acts once
+			}
+			seen[id] = true
 			inputs = append(inputs, storage.ReviewActionInput{EventID: id, Action: action, Reason: *reason})
 		}
 	}
@@ -344,11 +359,16 @@ func runReviewAction(ctx context.Context, action string, args []string, cio comm
 // writeReviewStatus prints the review section of status: items needing a
 // person, counted apart from capture health and sync health.
 func writeReviewStatus(ctx context.Context, w io.Writer, db *storage.DB) error {
-	items, err := db.ListReviewItems(ctx, storage.ReviewFilter{})
+	counts, err := db.ReviewCounts(ctx)
 	if err != nil {
 		return err
 	}
-	s := review.Summarize(items)
+	// Hints need the cause evidence, but only for outbox events.
+	hintItems, err := db.ListReviewItems(ctx, storage.ReviewFilter{Dispositions: review.HintDispositions})
+	if err != nil {
+		return err
+	}
+	s := review.Summarize(counts, hintItems)
 	fmt.Fprintln(w, "Review")
 	if n := s.TotalNeedsReview(); n > 0 {
 		fmt.Fprintf(w, "  needs review:         %d (%s); run `%s review`\n", n, s.FormatBreakdown(), appName)

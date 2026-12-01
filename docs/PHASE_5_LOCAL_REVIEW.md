@@ -39,7 +39,7 @@ acknowledgement or an explicit, audited operator action.
 | Death before any `CHALLENGE_MODE_START` | `held` `run_context_incomplete`, placeholder run | `status`, `review` | `ignore` | `TestDeathBeforeAnyRunIsHeldInsteadOfFailingCapture` |
 | Death after the run ended | `held` `run_context_incomplete`, last run | `status`, `review` | `ignore` | same test |
 | Timezone-less log without `WOW_LOG_TIMEZONE`, DST-ambiguous or invalid timestamp | `held` with the instant hold code, raw log time kept | `status`, `review` | `ignore` | `TestTimezoneLessHeldDeathsAreAllKept` |
-| Held deaths across restarts, files, truncation | each kept once with a stable ID | `review` | — | `TestHeldDeathsSurviveRestartWithStableIDs`, `TestHeldEventsGetDistinctNegativeOrdinals` |
+| Held deaths across restarts, files, copies of the log | each kept once with a stable ID | `review` | — | `TestHeldDeathsSurviveRestartWithStableIDs`, `TestHeldEventsGetDistinctNegativeOrdinals` |
 | Run abandoned (superseded, inactivity, shutdown) | event unaffected (`pending` → uploads) | `review list --all` shows run status `abandoned` | automatic | `TestAbandonedRunDeathsStayInTheOutbox` |
 | Untracked party member dies during a run | not an event; per-run count | `status` capture line `untracked deaths` | — | `TestUntrackedPartyDeathsAreCountedNotStored` |
 | Pending event without an outbox row (should never happen) | `unqueued` | `status`, `review` | report | `TestReviewCountsCoverEveryEvent` |
@@ -61,9 +61,14 @@ audited operator action as its last transition.
    `local:held:<line>:<guid>`, but the line counter was not persisted and
    restarted at 0 on every process start (and per file). A later held death on
    the same relative line got the same ID and `ON CONFLICT DO NOTHING`
-   discarded it. Held IDs are now `local:held:` + SHA-256 of (file identity,
-   generation, line, GUID), and `files.line_number` persists the counter.
-   Existing old-format IDs are left as they are.
+   discarded it. Held IDs are now content-based like contract IDs:
+   `local:held:` + SHA-256 of (raw envelope timestamp, which includes the
+   date, victim GUID, occurrence of that pair in the process). Re-reading the
+   same log from a copy, a restore, or into a fresh database gives the same
+   IDs and does not duplicate held deaths. Only when the timestamp is missing
+   does the ID fall back to the log position (file identity, generation,
+   line); `files.line_number` now persists the line counter so that fallback
+   is stable across restarts. Existing old-format IDs are left as they are.
 3. **Two held deaths of one character could wedge capture.** With an
    unresolved (empty) instant they collided on
    `UNIQUE(run_id, character_guid, death_instant, ordinal)`, which is not the
@@ -134,7 +139,7 @@ All commands read and write the local SQLite database only (`--db-path`, or
 yeetcraft-companion review                       items needing review (held, needs_review, failed)
 yeetcraft-companion review list --state <state>  one state: held, needs_review, failed, ignored, pending, uploaded, …
 yeetcraft-companion review list --all            every captured event
-yeetcraft-companion review list --hints          low-confidence or possible_yeet events (not ignored)
+yeetcraft-companion review list --hints          outbox events (not held or ignored) with low confidence or possible_yeet
 yeetcraft-companion review show <id>             reason, next step, run, encounter, upload, confidence,
                                                  hint, ranked causes, action history
 yeetcraft-companion review requeue <id>... [--reason <text>]
@@ -145,7 +150,15 @@ yeetcraft-companion review help
 ```
 
 `<id>` is the local number in the first column of `review list`, a full
-`clientEventId`, or a unique prefix of one (at least 8 characters).
+`clientEventId`, or a unique prefix of one (at least 8 characters). An item
+named twice in one command acts once. `--state` rejects unknown states
+instead of printing an empty list.
+
+`review ignore --code` matches any part of a `;`-joined hold reason (so
+`--code run_context_incomplete` also covers
+`run_context_incomplete;missing_log_timezone`) and only selects `held` and
+`needs_review` items, the states ignore is allowed from; matching `failed`
+items are left alone.
 
 Example:
 
@@ -181,7 +194,7 @@ they are in; sync health keeps the raw outbox counts.
 | Change | Purpose |
 | ------ | ------- |
 | `review_actions` | Audit log of operator transitions (`requeue` / `ignore` / `restore`, from, to, reason, time); insert only |
-| `files.line_number` | Persisted parser line counter, so held IDs stay stable across restarts |
+| `files.line_number` | Persisted parser line counter (the resume state used to drop it), so position-based IDs stay stable across restarts |
 | `runs.untracked_deaths` | Per-run count of untracked party deaths (no identity stored) |
 | `events.review_status = 'ignored'` | Held event ignored locally (no `CHECK` change needed) |
 
@@ -201,6 +214,14 @@ Local-only context also written by capture (never uploaded):
 - **Low confidence does not by itself put an event in the review queue.** It
   still uploads as a death (§4.4: an ambiguous cause never makes a death
   disappear) and is counted under hints; the website decides.
+- **Hints count outbox events only.** Held and ignored events never reach
+  the website, and held events are always low confidence (incomplete
+  context), so counting them would bury the hints that matter.
+- **The `local:unbound` placeholder run stays** (code-review finding, kept on
+  purpose). Making `events.run_id` nullable needs a table rebuild with
+  foreign keys on, where `DROP TABLE` cascades into `event_causes`; the
+  placeholder is excluded by `client_run_id` in `CaptureStatus` and by status
+  in `GetActiveRun`. Any new query over `runs` must exclude it too.
 - **No-damage deaths are not `possible_yeet`** until void/knockback evidence
   exists.
 

@@ -50,6 +50,7 @@ type captureService struct {
 	persistedDeaths    int
 	persistedUntracked int
 	lastPersistedRun   string
+	heldSeen           map[string]int
 }
 
 func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int {
@@ -272,7 +273,8 @@ func (s *captureService) persistPoll(ctx context.Context, result logwatcher.Poll
 
 	events := make([]storage.EventInput, 0, len(newDeaths))
 	for _, death := range newDeaths {
-		eventInput, err := deathToEventInput(death, fileKey, result.Committed.Generation)
+		heldID := heldEventID(death, s.heldOccurrence(death), fileKey, result.Committed.Generation)
+		eventInput, err := deathToEventInput(death, heldID)
 		if err != nil {
 			return err
 		}
@@ -367,13 +369,36 @@ func runMetadataJSON(dungeonName string) string {
 	return string(b)
 }
 
-// heldEventID is the local ID for a death that cannot get a contract ID. It
-// hashes the log position (file identity, generation, line) and the victim,
-// so it is stable when capture resumes (line numbers are persisted) and does
-// not collide across files, truncations, or restarts.
-func heldEventID(fileKey string, generation int64, lineNumber int, victimGUID string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("held-v1\x00%s\x00%d\x00%d\x00%s", fileKey, generation, lineNumber, victimGUID)))
+// heldEventID is the local ID for a death that cannot get a contract ID.
+//
+// It hashes what the log says, not where the line sits: the raw envelope
+// timestamp (which carries the date), the victim, and an occurrence number
+// for the same (timestamp, victim) pair within this process. Re-reading the
+// same log from a copy, a restored file, or a fresh database therefore gives
+// the same IDs, like the content-hashed contract IDs; distinct deaths cannot
+// share a timestamp and victim. Only when the timestamp is missing does it
+// fall back to the log position (file identity, generation, line), which is
+// stable across restarts because files.line_number is persisted.
+func heldEventID(death detection.DeathCandidate, occurrence int, fileKey string, generation int64) string {
+	var basis string
+	if death.Timestamp != "" {
+		basis = fmt.Sprintf("held-v2\x00ts\x00%s\x00%s\x00%d", death.Timestamp, death.VictimGUID, occurrence)
+	} else {
+		basis = fmt.Sprintf("held-v2\x00pos\x00%s\x00%d\x00%d\x00%s", fileKey, generation, death.LineNumber, death.VictimGUID)
+	}
+	sum := sha256.Sum256([]byte(basis))
 	return "local:held:" + hex.EncodeToString(sum[:])
+}
+
+// heldOccurrence numbers deaths that share a raw timestamp and victim.
+func (s *captureService) heldOccurrence(death detection.DeathCandidate) int {
+	if s.heldSeen == nil {
+		s.heldSeen = map[string]int{}
+	}
+	key := death.Timestamp + "\x00" + death.VictimGUID
+	n := s.heldSeen[key]
+	s.heldSeen[key] = n + 1
+	return n
 }
 
 func (s *captureService) persistRunClosure(ctx context.Context, snapshot *session.RunSnapshot, status string) error {
@@ -397,7 +422,9 @@ func (s *captureService) sessionNow(snapshot *session.RunSnapshot) time.Time {
 	return time.Now().UTC()
 }
 
-func deathToEventInput(death detection.DeathCandidate, fileKey string, generation int64) (storage.EventInput, error) {
+// deathToEventInput maps a candidate to storage. heldID is used when the
+// candidate cannot get contract IDs.
+func deathToEventInput(death detection.DeathCandidate, heldID string) (storage.EventInput, error) {
 	holdReason := string(death.HoldReason)
 	if death.DeathInstantHold != "" {
 		if holdReason != "" {
@@ -406,7 +433,7 @@ func deathToEventInput(death detection.DeathCandidate, fileKey string, generatio
 		holdReason += string(death.DeathInstantHold)
 	}
 
-	clientEventID := heldEventID(fileKey, generation, death.LineNumber, death.VictimGUID)
+	clientEventID := heldID
 	reviewStatus := storage.ReviewStatusHeld
 	if death.CanComputeIDs() {
 		id, err := death.ClientEventID()

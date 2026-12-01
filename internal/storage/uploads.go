@@ -992,14 +992,19 @@ func truncateMessage(message string) string {
 		}
 		return r
 	}, message)
-	if len(message) <= max {
-		return message
+	return truncateUTF8(message, max)
+}
+
+// truncateUTF8 cuts s to at most max bytes without splitting a rune.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
 	}
 	cut := max
-	for cut > 0 && !utf8.RuneStart(message[cut]) {
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return message[:cut]
+	return s[:cut]
 }
 
 // checkLeaseTx confirms the batch is still open and still leased by claim.

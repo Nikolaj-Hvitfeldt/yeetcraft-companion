@@ -31,6 +31,38 @@ const (
 // excluded, and nothing automatic will move them on.
 var AttentionDispositions = []string{DispositionHeld, DispositionNeedsReview, DispositionFailed, DispositionUnqueued}
 
+// AllDispositions lists every disposition, for validating user input.
+var AllDispositions = []string{DispositionHeld, DispositionIgnored, DispositionPending, DispositionUploading,
+	DispositionUploaded, DispositionFailed, DispositionNeedsReview, DispositionUnqueued}
+
+// IgnorableDispositions are the attention dispositions an operator may ignore
+// (§7.1 allows ignore only from needs_review; held events have their own pair).
+var IgnorableDispositions = []string{DispositionHeld, DispositionNeedsReview}
+
+// ValidDisposition reports whether d is a known disposition.
+func ValidDisposition(d string) bool {
+	for _, v := range AllDispositions {
+		if v == d {
+			return true
+		}
+	}
+	return false
+}
+
+// HasCode reports whether code is the item's reason code or one part of a
+// ";"-joined hold reason (for example run_context_incomplete;missing_log_timezone).
+func (it ReviewItem) HasCode(code string) bool {
+	if code == "" {
+		return false
+	}
+	for _, part := range strings.Split(it.Code, ";") {
+		if part == code {
+			return true
+		}
+	}
+	return false
+}
+
 // LocalCodeNotQueued is the reason code reported for DispositionUnqueued.
 const LocalCodeNotQueued = "local_not_queued"
 
@@ -302,31 +334,43 @@ func (db *DB) causesFor(ctx context.Context, ids []int64) (map[int64][]CauseReco
 	return out, nil
 }
 
+// lastActionsFor loads the latest audit row of each requested event, using
+// the review_actions(event_id, id) index, in chunks.
 func (db *DB) lastActionsFor(ctx context.Context, ids []int64) (map[int64]ReviewActionRecord, error) {
 	out := make(map[int64]ReviewActionRecord)
-	rows, err := db.sql.QueryContext(ctx, `
-		SELECT a.id, a.event_id, a.client_event_id, a.action, a.from_state, a.to_state, a.reason, a.created_at
-		FROM review_actions a
-		WHERE a.id IN (SELECT MAX(id) FROM review_actions GROUP BY event_id)`)
-	if err != nil {
-		return nil, fmt.Errorf("load review actions: %w", err)
-	}
-	defer rows.Close()
-	want := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		want[id] = true
-	}
-	for rows.Next() {
-		rec, err := scanReviewAction(rows)
-		if err != nil {
-			return nil, err
+	const chunk = 500
+	for start := 0; start < len(ids); start += chunk {
+		end := start + chunk
+		if end > len(ids) {
+			end = len(ids)
 		}
-		if want[rec.EventID] {
+		part := ids[start:end]
+		args := make([]any, len(part))
+		for i, id := range part {
+			args[i] = id
+		}
+		rows, err := db.sql.QueryContext(ctx, `
+			SELECT a.id, a.event_id, a.client_event_id, a.action, a.from_state, a.to_state, a.reason, a.created_at
+			FROM review_actions a
+			WHERE a.id IN (
+				SELECT MAX(id) FROM review_actions
+				WHERE event_id IN (?`+strings.Repeat(", ?", len(part)-1)+`)
+				GROUP BY event_id)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("load review actions: %w", err)
+		}
+		for rows.Next() {
+			rec, err := scanReviewAction(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
 			out[rec.EventID] = rec
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate review actions: %w", err)
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate review actions: %w", err)
+		}
 	}
 	return out, nil
 }
@@ -496,10 +540,7 @@ func (db *DB) ApplyReviewActions(ctx context.Context, now time.Time, inputs []Re
 }
 
 func applyReviewActionTx(ctx context.Context, tx *sql.Tx, now time.Time, in ReviewActionInput) (ReviewTransition, error) {
-	reason := truncateMessage(strings.TrimSpace(in.Reason))
-	if len(reason) > maxReviewReason {
-		reason = reason[:maxReviewReason]
-	}
+	reason := truncateUTF8(truncateMessage(strings.TrimSpace(in.Reason)), maxReviewReason)
 	if in.Action == ReviewActionIgnore && reason == "" {
 		return ReviewTransition{}, ErrReviewReasonRequired
 	}

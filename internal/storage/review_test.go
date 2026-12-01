@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func columnExists(t *testing.T, db *DB, table, column string) bool {
@@ -190,6 +191,29 @@ func TestIgnoreRequiresReasonAndBatchIsAtomic(t *testing.T) {
 	items, _ := db.ListReviewItems(ctx, ReviewFilter{EventIDs: []int64{heldID}})
 	if len(items) != 1 || len(items[0].Causes) != 1 || items[0].LastAction == nil || len(items[0].LastAction.Reason) != maxReviewReason {
 		t.Fatalf("ignored item = %+v", items)
+	}
+	// A multi-byte reason is cut on a rune boundary.
+	if _, err := db.ApplyReviewActions(ctx, time.Now(), []ReviewActionInput{{EventID: heldID, Action: ReviewActionRestore, Reason: "x" + strings.Repeat("æ", 150)}}); err != nil {
+		t.Fatal(err)
+	}
+	history, _ := db.ListReviewActions(ctx, heldID)
+	last := history[len(history)-1].Reason
+	if !utf8.ValidString(last) || len(last) > maxReviewReason || len(last) < maxReviewReason-1 {
+		t.Fatalf("restore reason = %d bytes, valid %v", len(last), utf8.ValidString(last))
+	}
+}
+
+func TestReviewItemHasCode(t *testing.T) {
+	it := ReviewItem{Code: "run_context_incomplete;missing_log_timezone"}
+	for code, want := range map[string]bool{
+		"run_context_incomplete": true, "missing_log_timezone": true, "run_context": false, "": false,
+	} {
+		if it.HasCode(code) != want {
+			t.Errorf("HasCode(%q) = %v", code, !want)
+		}
+	}
+	if !ValidDisposition(DispositionNeedsReview) || ValidDisposition("needs-review") {
+		t.Fatal("ValidDisposition")
 	}
 }
 

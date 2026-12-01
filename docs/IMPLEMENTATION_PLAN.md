@@ -110,7 +110,7 @@ path audit, and tests: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md).
   IDs collided after a restart (line counter not persisted) and were dropped;
   two held deaths of one character with an unresolved instant violated a
   UNIQUE key. Deaths with no run are held under a local placeholder run
-  (`local:unbound`), held IDs hash the log position, held ordinals are negative.
+  (`local:unbound`), held IDs hash the raw log timestamp and victim (content, like contract IDs), held ordinals are negative.
 - **Untracked party deaths are counted per run, not stored**, so a mistyped
   tracked GUID or a new alt is visible in `status` without keeping identities.
 - **`status` counts review separately** from capture health and sync health.

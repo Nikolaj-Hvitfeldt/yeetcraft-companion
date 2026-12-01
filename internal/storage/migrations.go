@@ -25,8 +25,8 @@ var migrations = []migration{
 // v3Statements add Phase 5 local review:
 //   - review_actions is the audit log of every operator transition (requeue,
 //     ignore, restore). Rows are only ever inserted.
-//   - files.line_number persists the parser line counter, so held-event IDs
-//     derived from the line position stay stable when capture resumes.
+//   - files.line_number persists the parser line counter, so position-based
+//     held-event IDs (used when a death has no timestamp) stay stable on resume.
 //   - runs.untracked_deaths counts deaths of untracked party members per run
 //     without storing who died (no GUIDs, names, or realms).
 var v3Statements = []string{

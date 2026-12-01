@@ -96,20 +96,25 @@ func TestExplain(t *testing.T) {
 }
 
 func TestSummarize(t *testing.T) {
+	up := &storage.ReviewUpload{}
 	items := []storage.ReviewItem{
-		{Disposition: storage.DispositionHeld, HoldReason: "run_context_incomplete", Causes: ranked(spell(1, 1))},
-		{Disposition: storage.DispositionNeedsReview, Causes: ranked(spell(1, 1))},
-		{Disposition: storage.DispositionFailed, Causes: ranked(spell(0, 1))},
-		{Disposition: storage.DispositionUploaded, Causes: ranked(env("Falling", 1))},
-		{Disposition: storage.DispositionPending, Causes: ranked(spell(1, 1))},
+		// Held events are always low confidence; they must not inflate hints.
+		{Disposition: storage.DispositionHeld, HoldReason: "run_context_incomplete", Causes: ranked(env("Falling", 1))},
+		{Disposition: storage.DispositionNeedsReview, Upload: up, Causes: ranked(spell(1, 1))},
+		{Disposition: storage.DispositionFailed, Upload: up, Causes: ranked(spell(0, 0))},
+		{Disposition: storage.DispositionUploaded, Upload: up, Causes: ranked(env("Falling", 1))},
+		{Disposition: storage.DispositionPending, Upload: up, Causes: ranked(spell(1, 1))},
 		// Ignored items are neither waiting nor hinted.
-		{Disposition: storage.DispositionIgnored, Causes: ranked(env("Falling", 1))},
+		{Disposition: storage.DispositionIgnored, Upload: up, Causes: ranked(env("Falling", 1))},
 	}
-	s := Summarize(items)
+	s := Summarize(CountDispositions(items), items)
 	if s.TotalNeedsReview() != 3 || s.FormatBreakdown() != "held 1, needs_review 1, failed 1" {
 		t.Fatalf("needs review = %d (%s)", s.TotalNeedsReview(), s.FormatBreakdown())
 	}
 	if s.Ignored != 1 || s.LowConfidence != 2 || s.PossibleYeet != 1 {
 		t.Fatalf("summary = %+v", s)
+	}
+	if Hintable(items[0]) || Hintable(items[5]) || !Hintable(items[3]) {
+		t.Fatal("Hintable must accept outbox events only, not held or ignored")
 	}
 }

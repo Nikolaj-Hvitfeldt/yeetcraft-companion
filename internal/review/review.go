@@ -207,17 +207,48 @@ func (s Summary) TotalNeedsReview() int {
 	return n
 }
 
-// Summarize counts items needing review and local hints. Hints are counted
-// over every event that is not ignored, including uploaded ones: the website
-// may still want to reclassify them.
-func Summarize(items []storage.ReviewItem) Summary {
-	s := Summary{NeedsReview: map[string]int{}}
-	for _, it := range items {
-		if it.NeedsAttention() {
-			s.NeedsReview[it.Disposition]++
+// HintDispositions are the outbox dispositions whose events reach (or will
+// reach) the website, so a classification hint can matter there. Held and
+// ignored events are excluded: held events are always low confidence
+// (incomplete context) and would bury the hints that matter.
+var HintDispositions = []string{storage.DispositionPending, storage.DispositionUploading,
+	storage.DispositionUploaded, storage.DispositionFailed, storage.DispositionNeedsReview}
+
+// Hintable reports whether hints are counted and listed for the item.
+func Hintable(it storage.ReviewItem) bool {
+	if it.Upload == nil {
+		return false
+	}
+	for _, d := range HintDispositions {
+		if it.Disposition == d {
+			return true
 		}
-		if it.Disposition == storage.DispositionIgnored {
-			s.Ignored++
+	}
+	return false
+}
+
+// CountDispositions counts items per disposition.
+func CountDispositions(items []storage.ReviewItem) map[string]int {
+	out := map[string]int{}
+	for _, it := range items {
+		out[it.Disposition]++
+	}
+	return out
+}
+
+// Summarize builds the status review section from per-disposition counts
+// (storage.ReviewCounts) and the items to derive hints from. Only Hintable
+// items contribute hints, including uploaded ones: the website may still
+// reclassify them.
+func Summarize(counts map[string]int, items []storage.ReviewItem) Summary {
+	s := Summary{NeedsReview: map[string]int{}, Ignored: counts[storage.DispositionIgnored]}
+	for _, d := range storage.AttentionDispositions {
+		if n := counts[d]; n > 0 {
+			s.NeedsReview[d] = n
+		}
+	}
+	for _, it := range items {
+		if !Hintable(it) {
 			continue
 		}
 		a := Assess(it)
