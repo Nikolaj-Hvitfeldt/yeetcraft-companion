@@ -34,6 +34,24 @@ type Tracker struct {
 	buffers   map[string]*damageBuffer
 	ordinals  map[ordinalKey]int
 	deaths    []DeathCandidate
+	untracked []UntrackedDeath
+}
+
+// UntrackedDeath is a death of an untracked player during an active run. It
+// deliberately carries no identity.
+type UntrackedDeath struct {
+	LineNumber int
+	Run        RunContext
+}
+
+// UntrackedDeaths returns untracked deaths observed during runs, in order.
+func (t *Tracker) UntrackedDeaths() []UntrackedDeath {
+	if len(t.untracked) == 0 {
+		return nil
+	}
+	out := make([]UntrackedDeath, len(t.untracked))
+	copy(out, t.untracked)
+	return out
 }
 
 // NewTracker returns a tracker that records deaths only for the listed player GUIDs.
@@ -117,7 +135,17 @@ func (t *Tracker) bufferFor(guid string) *damageBuffer {
 
 func (t *Tracker) observeDeath(event parser.Event) {
 	victim := event.Common.DestGUID
-	if !isPlayerGUID(victim) || !t.tracks(victim) {
+	if !isPlayerGUID(victim) {
+		return
+	}
+	if !t.tracks(victim) {
+		// Untracked party members never become statistics, but their deaths
+		// during a run are counted so a misconfigured or new character of a
+		// tracked person cannot vanish without a trace. Only the run context
+		// is kept: no GUID, name, or realm.
+		if t.run.active && t.run.hasCompleteStart() {
+			t.untracked = append(t.untracked, UntrackedDeath{LineNumber: event.LineNumber, Run: t.run.context()})
+		}
 		return
 	}
 

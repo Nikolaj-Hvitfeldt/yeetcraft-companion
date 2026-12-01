@@ -687,49 +687,47 @@ func (db *DB) RetryUploadsNow(ctx context.Context, now time.Time) (int, error) {
 
 // RequeueUploads moves every upload in fromState (failed or needs_review) back
 // to pending after a correction. They leave their old batch and will be sent
-// in a new batch with a new batchId. Attempt history is kept.
+// in a new batch with a new batchId. Attempt history is kept, and each moved
+// upload gets its own review_actions audit row in the same transaction.
 func (db *DB) RequeueUploads(ctx context.Context, now time.Time, fromState string) (int64, error) {
 	if fromState != UploadStateFailed && fromState != UploadStateNeedsReview {
 		return 0, fmt.Errorf("%w: requeue from %q", ErrUploadTransition, fromState)
 	}
-	stamp := formatUploadTime(now)
-	res, err := db.sql.ExecContext(ctx, `
-		UPDATE uploads
-		SET state = ?, batch_id = NULL, batch_position = NULL, next_attempt_at = ?, updated_at = ?
-		WHERE state = ?
-	`, UploadStatePending, stamp, stamp, fromState)
+	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("requeue uploads: %w", err)
+		return 0, fmt.Errorf("begin requeue transaction: %w", err)
 	}
-	return res.RowsAffected()
+	defer tx.Rollback()
+	ids, err := eventIDsInUploadState(ctx, tx, fromState)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if _, err := applyReviewActionTx(ctx, tx, now, ReviewActionInput{
+			EventID: id, Action: ReviewActionRequeue, Reason: "requeue --state " + fromState,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit requeue: %w", err)
+	}
+	return int64(len(ids)), nil
 }
 
-// IgnoreUpload explicitly excludes a needs_review upload. Only an operator
-// does this; the uploader never ignores anything.
-func (db *DB) IgnoreUpload(ctx context.Context, now time.Time, clientEventID string) error {
-	return db.transitionUpload(ctx, now, clientEventID, UploadStateNeedsReview, UploadStateIgnored)
+// IgnoreUpload explicitly excludes a needs_review upload locally. Only an
+// operator does this, with a reason; the uploader never ignores anything and
+// the event is never deleted.
+func (db *DB) IgnoreUpload(ctx context.Context, now time.Time, clientEventID, reason string) error {
+	return db.transitionUpload(ctx, now, clientEventID, ReviewActionIgnore, reason)
 }
 
 // RestoreIgnoredUpload moves an ignored upload back to pending.
-func (db *DB) RestoreIgnoredUpload(ctx context.Context, now time.Time, clientEventID string) error {
-	return db.transitionUpload(ctx, now, clientEventID, UploadStateIgnored, UploadStatePending)
+func (db *DB) RestoreIgnoredUpload(ctx context.Context, now time.Time, clientEventID, reason string) error {
+	return db.transitionUpload(ctx, now, clientEventID, ReviewActionRestore, reason)
 }
 
-func (db *DB) transitionUpload(ctx context.Context, now time.Time, clientEventID, from, to string) error {
-	stamp := formatUploadTime(now)
-	res, err := db.sql.ExecContext(ctx, `
-		UPDATE uploads
-		SET state = ?, batch_id = CASE WHEN ? = ? THEN NULL ELSE batch_id END,
-		    batch_position = CASE WHEN ? = ? THEN NULL ELSE batch_position END,
-		    next_attempt_at = ?, updated_at = ?
-		WHERE client_event_id = ? AND state = ?
-	`, to, to, UploadStatePending, to, UploadStatePending, stamp, stamp, clientEventID, from)
-	if err != nil {
-		return fmt.Errorf("transition upload: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 1 {
-		return nil
-	}
+func (db *DB) transitionUpload(ctx context.Context, now time.Time, clientEventID, action, reason string) error {
 	rec, err := db.GetUpload(ctx, clientEventID)
 	if err != nil {
 		return err
@@ -737,7 +735,8 @@ func (db *DB) transitionUpload(ctx context.Context, now time.Time, clientEventID
 	if rec == nil {
 		return ErrUploadNotFound
 	}
-	return fmt.Errorf("%w: %s → %s (current %s)", ErrUploadTransition, from, to, rec.State)
+	_, err = db.ApplyReviewActions(ctx, now, []ReviewActionInput{{EventID: rec.EventID, Action: action, Reason: reason}})
+	return err
 }
 
 // UploadRecord is one outbox row.
@@ -892,22 +891,30 @@ func (db *DB) UploadStatus(ctx context.Context) (UploadStatus, error) {
 
 // CaptureStatus is capture health read from SQLite, independent of sync.
 type CaptureStatus struct {
-	Events       int
-	HeldEvents   int
-	Runs         int
-	ActiveRunID  string
-	LastCommitAt *time.Time
+	Events int
+	// HeldEvents counts events without a canonical ID (held or held and then
+	// ignored locally); they never enter the outbox.
+	HeldEvents int
+	// Runs excludes the UnboundRunID placeholder.
+	Runs int
+	// UntrackedDeaths counts deaths of untracked party members during runs.
+	// Who died is not stored.
+	UntrackedDeaths int
+	ActiveRunID     string
+	LastCommitAt    *time.Time
 }
 
 // CaptureStatus summarizes local capture state.
 func (db *DB) CaptureStatus(ctx context.Context) (CaptureStatus, error) {
 	var status CaptureStatus
 	if err := db.sql.QueryRowContext(ctx, `
-		SELECT COUNT(*), COALESCE(SUM(CASE WHEN review_status = ? THEN 1 ELSE 0 END), 0) FROM events
-	`, ReviewStatusHeld).Scan(&status.Events, &status.HeldEvents); err != nil {
+		SELECT COUNT(*), COALESCE(SUM(CASE WHEN review_status IN (?, ?) THEN 1 ELSE 0 END), 0) FROM events
+	`, ReviewStatusHeld, ReviewStatusIgnored).Scan(&status.Events, &status.HeldEvents); err != nil {
 		return status, fmt.Errorf("count events: %w", err)
 	}
-	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs`).Scan(&status.Runs); err != nil {
+	if err := db.sql.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(CASE WHEN client_run_id = ? THEN 0 ELSE 1 END), 0), COALESCE(SUM(untracked_deaths), 0) FROM runs
+	`, UnboundRunID).Scan(&status.Runs, &status.UntrackedDeaths); err != nil {
 		return status, fmt.Errorf("count runs: %w", err)
 	}
 	active, err := db.GetActiveRun(ctx)
@@ -985,14 +992,19 @@ func truncateMessage(message string) string {
 		}
 		return r
 	}, message)
-	if len(message) <= max {
-		return message
+	return truncateUTF8(message, max)
+}
+
+// truncateUTF8 cuts s to at most max bytes without splitting a rune.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
 	}
 	cut := max
-	for cut > 0 && !utf8.RuneStart(message[cut]) {
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return message[:cut]
+	return s[:cut]
 }
 
 // checkLeaseTx confirms the batch is still open and still leased by claim.

@@ -38,7 +38,8 @@ func run(args []string, stderr *os.File) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: %s --log-file <path> [--once] [--db-path <path>] [--poll-interval <duration>]\n", appName)
-		fmt.Fprintf(stderr, "       %s status | retry [--no-send] | requeue --state failed|needs_review | ignore|restore --event <clientEventId>\n", appName)
+		fmt.Fprintf(stderr, "       %s status | retry [--no-send] | requeue --state failed|needs_review | ignore --event <clientEventId> --reason <text> | restore --event <clientEventId>\n", appName)
+		fmt.Fprintf(stderr, "       %s review [list|show|requeue|ignore|restore] (run `%s review help`)\n", appName, appName)
 		fmt.Fprintln(stderr, "Headless combat-log capture. Requires YEETCRAFT_TRACKED_GUIDS.")
 		fmt.Fprintln(stderr, "Set WOW_LOG_TIMEZONE when the log uses timezone-less timestamps.")
 		fmt.Fprintln(stderr, "Upload is enabled when YEETCRAFT_API_BASE_URL is set; it needs COMPANION_API_KEY or COMPANION_API_KEY_FILE.")

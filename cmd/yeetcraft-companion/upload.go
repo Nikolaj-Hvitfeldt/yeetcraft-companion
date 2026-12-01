@@ -40,6 +40,7 @@ var subcommands = map[string]subcommand{
 	"requeue": runRequeue,
 	"ignore":  runIgnore,
 	"restore": runRestore,
+	"review":  runReview,
 }
 
 func resolveDBPath(flagValue string, lookup func(string) (string, bool)) string {
@@ -202,6 +203,9 @@ func runRequeue(ctx context.Context, args []string, cio commandIO) int {
 	return exitOK
 }
 
+// runIgnore and runRestore are the Phase 4 single-event commands for outbox
+// events. They share the audited transition path with `review ignore` /
+// `review restore`; ignore requires a reason.
 func runIgnore(ctx context.Context, args []string, cio commandIO) int {
 	return runTransition(ctx, "ignore", args, cio, (*storage.DB).IgnoreUpload)
 }
@@ -211,11 +215,17 @@ func runRestore(ctx context.Context, args []string, cio commandIO) int {
 }
 
 func runTransition(ctx context.Context, name string, args []string, cio commandIO,
-	apply func(*storage.DB, context.Context, time.Time, string) error) int {
+	apply func(*storage.DB, context.Context, time.Time, string, string) error) int {
 	flags, dbFlag := newFlags(name, cio.Stderr)
 	eventID := flags.String("event", "", "clientEventId (sha256:...)")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *eventID == "" {
-		fmt.Fprintf(cio.Stderr, "usage: %s --event <clientEventId> [--db-path <path>]\n", name)
+	reason := flags.String("reason", "", "why (required for ignore; stored in the audit log)")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *eventID == "" ||
+		(name == "ignore" && strings.TrimSpace(*reason) == "") {
+		if name == "ignore" {
+			fmt.Fprintf(cio.Stderr, "usage: ignore --event <clientEventId> --reason <text> [--db-path <path>]\n")
+		} else {
+			fmt.Fprintf(cio.Stderr, "usage: %s --event <clientEventId> [--reason <text>] [--db-path <path>]\n", name)
+		}
 		return exitFailure
 	}
 	db, code := openExistingDB(resolveDBPath(*dbFlag, cio.Lookup), cio.Stderr)
@@ -223,7 +233,7 @@ func runTransition(ctx context.Context, name string, args []string, cio commandI
 		return code
 	}
 	defer db.Close()
-	if err := apply(db, ctx, time.Now().UTC(), *eventID); err != nil {
+	if err := apply(db, ctx, time.Now().UTC(), *eventID, *reason); err != nil {
 		if errors.Is(err, storage.ErrUploadNotFound) {
 			fmt.Fprintf(cio.Stderr, "%s: no upload for %s\n", name, *eventID)
 		} else {
@@ -247,13 +257,18 @@ func writeStatus(ctx context.Context, w io.Writer, db *storage.DB, dbPath string
 
 	fmt.Fprintln(w, "Capture health")
 	fmt.Fprintf(w, "  database:             %s\n", dbPath)
-	fmt.Fprintf(w, "  events captured:      %d (%d held for local review, not uploadable)\n", capture.Events, capture.HeldEvents)
+	fmt.Fprintf(w, "  events captured:      %d (%d held locally, not uploadable)\n", capture.Events, capture.HeldEvents)
 	active := "none"
 	if capture.ActiveRunID != "" {
 		active = capture.ActiveRunID
 	}
 	fmt.Fprintf(w, "  runs:                 %d (active: %s)\n", capture.Runs, active)
+	fmt.Fprintf(w, "  untracked deaths:     %d in runs (party members not in YEETCRAFT_TRACKED_GUIDS; counted, not stored)\n", capture.UntrackedDeaths)
 	fmt.Fprintf(w, "  last capture commit:  %s\n", formatOptionalTime(capture.LastCommitAt, "never"))
+
+	if err := writeReviewStatus(ctx, w, db); err != nil {
+		return err
+	}
 
 	fmt.Fprintln(w, "Sync health")
 	switch {
