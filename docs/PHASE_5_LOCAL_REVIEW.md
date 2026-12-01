@@ -202,6 +202,40 @@ Local-only context also written by capture (never uploaded):
 `events.payload_json = {"logTimestamp": "<raw envelope time>"}` and
 `runs.metadata_json = {"dungeonName": "<name>"}`.
 
+## Alignment with the website review (Yeetcraft PR #9)
+
+Run on 2026-12-01 against Yeetcraft PR #9 (`phase-5-website-review`, head
+`b91ac54`): the real server bound to `127.0.0.1`, a dedicated freshly
+prepared and seeded `_test` database in the testdb container (dropped
+afterwards), a random 48-character companion key, and the real companion CLI
+over synthetic logs (season 2025, map 9001). Totals are
+`player_dungeon_totals` for the affected cell.
+
+| Scenario | Server | Companion | Totals |
+| -------- | ------ | --------- | ------ |
+| Unknown GUID → editor **Assign character** (re-checks) | held item `open` → `resolved`, one canonical event | still `needs_review` (no channel back); `review requeue` + `retry` → `duplicate`, same `serverEventId`, `uploaded` | +1 death, once |
+| Requeue while still unmapped, then Assign, then **death → yeet**, then requeue | repeated sends keep **one** held item; correction revision 2 | `duplicate`, `uploaded` | category stays `yeet`; deaths −1 / yeets +1, sum unchanged |
+| Mapping fixed in SQL without Re-check, companion requeues first | ingest `accepted`, held item closes `resolved`; a later Re-check finds nothing open | `uploaded` directly | +1, once |
+| Accepted death → **yeet → ignored**, then a second installation resends | `duplicate`; category stays `ignored`, revision 3 | `uploaded` | unchanged by the resend |
+| Companion **ignores locally**, website then accepts the held copy (Re-check) | `accepted` | `ignored`; `restore` + `retry` → `duplicate`, `uploaded` | +1, once |
+
+What matched: re-check and companion resend use the same ingest rules, a
+resend of an event the website already accepted is always `duplicate`
+with the original `serverEventId`, website corrections survive every resend,
+and nothing counted twice. **No server-side mismatch was found.**
+
+What changed in the companion as a result:
+
+- The v1 contract has no channel from the website back to the companion, so
+  after a website Assign / Re-check the local item stays `needs_review` until
+  it is sent again. It is not stuck: `review requeue` (or
+  `requeue --state needs_review`) clears it as `duplicate`. The `review show`
+  next step now says exactly that for `unknown_character`,
+  `unmapped_challenge_map`, `season_needs_review`, and other server holds.
+- A local `ignore` cannot withdraw the copy the server already holds; the
+  website can still accept it and it then counts. `review ignore` and
+  `review show` now say so for server-held items.
+
 ## Decisions (made while the owner was unavailable)
 
 - **Untracked party deaths are counted, not stored.** Only deaths during an
@@ -239,3 +273,8 @@ Local-only context also written by capture (never uploaded):
 - **Website handoff:** the website review page does not see local hints. If
   it should, `possible_yeet` would need a contract change (v2); v1 must not
   carry it.
+- **Sync after a website re-check:** the companion learns about a website
+  Assign / Re-check only by resending. An automatic periodic requeue of
+  server-held items, or a v2 status endpoint, would remove the manual
+  `review requeue`; §7.1 currently makes `needs_review → pending` an operator
+  action, so this is not automatic.

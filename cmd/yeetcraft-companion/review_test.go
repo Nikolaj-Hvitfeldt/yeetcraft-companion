@@ -568,7 +568,7 @@ func TestReviewActionsAreAuditedAndFollowTheStateMachine(t *testing.T) {
 		{args: []string{"ignore", id(beta), "--reason", "x"}, ok: false, check: beta, want: storage.DispositionFailed, message: "only allows requeue from failed"},
 		// All or nothing: alpha may be ignored, beta may not, so neither is.
 		{args: []string{"ignore", id(alpha), id(beta), "--reason", "x"}, ok: false, check: alpha, want: storage.DispositionNeedsReview, message: "nothing changed"},
-		{args: []string{"ignore", id(alpha), "--reason", "not one of ours"}, ok: true, check: alpha, want: storage.DispositionIgnored},
+		{args: []string{"ignore", id(alpha), "--reason", "not one of ours"}, ok: true, check: alpha, want: storage.DispositionIgnored, message: "the server still holds a copy that the website can accept"},
 		{args: []string{"ignore", id(alpha), "--reason", "again"}, ok: false, check: alpha, want: storage.DispositionIgnored, message: "ignore from ignored"},
 		{args: []string{"restore", alpha.ClientEventID[:16]}, ok: true, check: alpha, want: storage.DispositionPending},
 		{args: []string{"restore", id(alpha)}, ok: false, check: alpha, want: storage.DispositionPending},

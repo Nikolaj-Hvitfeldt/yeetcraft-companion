@@ -79,7 +79,7 @@ func TestExplain(t *testing.T) {
 	}{
 		{storage.ReviewItem{Disposition: storage.DispositionHeld, Code: "run_context_incomplete"}, "outside an active Mythic+ run", "ignore"},
 		{storage.ReviewItem{Disposition: storage.DispositionHeld, Code: "run_context_incomplete;missing_log_timezone"}, "WOW_LOG_TIMEZONE", "recapture"},
-		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: "unknown_character"}, "no Yeetcraft character", "requeue"},
+		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: "unknown_character"}, "no Yeetcraft character", "comes back as duplicate"},
 		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: storage.LocalCodeEncounterUnknown}, "encounter", "recapture"},
 		{storage.ReviewItem{Disposition: storage.DispositionNeedsReview, Code: "event_id_conflict"}, "409", "website"},
 		{storage.ReviewItem{Disposition: storage.DispositionFailed, Code: "local_invalid_amount"}, "local contract validation", "requeue"},
@@ -116,5 +116,21 @@ func TestSummarize(t *testing.T) {
 	}
 	if Hintable(items[0]) || Hintable(items[5]) || !Hintable(items[3]) {
 		t.Fatal("Hintable must accept outbox events only, not held or ignored")
+	}
+}
+
+func TestServerHeld(t *testing.T) {
+	held := storage.ReviewItem{Upload: &storage.ReviewUpload{Outcome: storage.OutcomeNeedsReview}}
+	if !ServerHeld(held) {
+		t.Fatal("server needs_review outcome not detected")
+	}
+	for _, it := range []storage.ReviewItem{
+		{},
+		{Upload: &storage.ReviewUpload{Outcome: storage.OutcomeAccepted}},
+		{Upload: &storage.ReviewUpload{LastErrorCode: storage.LocalCodeEncounterUnknown}},
+	} {
+		if ServerHeld(it) {
+			t.Fatalf("ServerHeld(%+v) = true", it)
+		}
 	}
 }

@@ -135,13 +135,13 @@ func explainCode(code, disposition string) Reason {
 		r.Next = "recapture the log into a fresh database to upload it, or ignore it"
 	case "unknown_character":
 		r.Summary = "the server has no Yeetcraft character for this GUID"
-		r.Next = "map the character on the website, then requeue"
+		r.Next = "assign the character on the website Review page; " + ServerHeldNext
 	case "unmapped_challenge_map":
 		r.Summary = "the server has no dungeon for this challenge map ID"
-		r.Next = "map the dungeon on the website, then requeue"
+		r.Next = "assign the dungeon on the website Review page; " + ServerHeldNext
 	case "season_needs_review":
 		r.Summary = "the server could not resolve the season from the run start"
-		r.Next = "fix the season dates on the website, then requeue"
+		r.Next = "fix the season dates, then Re-check on the website; " + ServerHeldNext
 	case "batch_conflict":
 		r.Summary = "the server already stored this batch ID with a different body (HTTP 409)"
 		r.Next = "requeue to send it in a new batch"
@@ -161,12 +161,32 @@ func explainCode(code, disposition string) Reason {
 			r.Next = "requeue after the cause is fixed; it stays visible here if it fails again"
 		case disposition == storage.DispositionNeedsReview:
 			r.Summary = "the server holds this event for review (" + orUnknown(code) + ")"
-			r.Next = "fix the mapping on the website, then requeue, or ignore it locally"
+			r.Next = "fix it on the website Review page; " + ServerHeldNext
 		default:
 			r.Summary = orUnknown(code)
 		}
 	}
 	return r
+}
+
+// ServerHeldNext is the follow-up for events the server quarantined
+// (needs_review outcome). The v1 contract has no channel from the website
+// back to the companion, so a website Assign / Re-check is invisible here
+// until the event is sent again. Verified against Yeetcraft PR #9: a resend
+// of an event the website already accepted answers duplicate with the same
+// serverEventId and never counts twice or undoes a website correction.
+const ServerHeldNext = "the companion is not told when the website resolves it, so then run `review requeue` (or `requeue --state needs_review`): " +
+	"an event the website already accepted comes back as duplicate and clears without counting twice"
+
+// ServerHeldIgnoreNote explains what a local ignore cannot do for an event the
+// server holds in its review queue.
+const ServerHeldIgnoreNote = "ignore only stops this companion from sending it; the server still holds a copy that the website can accept, " +
+	"and the website decides whether it counts"
+
+// ServerHeld reports whether the server holds a quarantined copy of the item
+// (its last per-event outcome was needs_review).
+func ServerHeld(it storage.ReviewItem) bool {
+	return it.Upload != nil && it.Upload.Outcome == storage.OutcomeNeedsReview
 }
 
 func orUnknown(code string) string {

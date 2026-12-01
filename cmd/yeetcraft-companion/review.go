@@ -194,6 +194,9 @@ func writeReviewItem(w io.Writer, it storage.ReviewItem, history []storage.Revie
 		}
 		if it.Disposition == storage.DispositionIgnored {
 			fmt.Fprintf(w, "  next step:      `%s review restore %d` puts it back\n", appName, it.EventID)
+			if review.ServerHeld(it) {
+				fmt.Fprintf(w, "  note:           %s\n", review.ServerHeldIgnoreNote)
+			}
 		} else if r.Next != "" {
 			fmt.Fprintf(w, "  next step:      %s\n", r.Next)
 		}
@@ -347,8 +350,21 @@ func runReviewAction(ctx context.Context, action string, args []string, cio comm
 		fmt.Fprintf(cio.Stderr, "review %s: %v (nothing changed)\n", action, err)
 		return exitFailure
 	}
+	ids := make([]int64, 0, len(applied))
 	for _, tr := range applied {
 		fmt.Fprintf(cio.Stdout, "review %s: #%d %s → %s\n", action, tr.EventID, tr.From, tr.To)
+		ids = append(ids, tr.EventID)
+	}
+	if action == storage.ReviewActionIgnore {
+		// A local ignore cannot withdraw the server's quarantined copy.
+		if items, err := db.ListReviewItems(ctx, storage.ReviewFilter{EventIDs: ids}); err == nil {
+			for _, it := range items {
+				if review.ServerHeld(it) {
+					fmt.Fprintf(cio.Stdout, "Note: %s.\n", review.ServerHeldIgnoreNote)
+					break
+				}
+			}
+		}
 	}
 	if action != storage.ReviewActionIgnore {
 		fmt.Fprintln(cio.Stdout, "Pending items upload on the next capture poll or `"+appName+" retry`.")
