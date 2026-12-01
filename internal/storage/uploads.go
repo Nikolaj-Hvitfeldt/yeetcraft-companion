@@ -7,8 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -34,6 +37,16 @@ const (
 // persisted. They cannot be uploaded without guessing an immutable field.
 const LocalCodeEncounterUnknown = "local_encounter_unknown"
 
+// LocalCodeBuildFailed is recorded as the last sync error when the batch
+// builder fails for a reason it cannot pin on one event, so status shows why
+// nothing is uploading instead of only a growing pending count.
+const LocalCodeBuildFailed = "local_build_failed"
+
+// LocalCodeRetryExhausted moves an open batch to needs_review after the server
+// failed to acknowledge it for too long (see the uploader's retry limits), so
+// one batch the server never accepts cannot hold back every later death.
+const LocalCodeRetryExhausted = "local_retry_exhausted"
+
 // Settings keys for sync health. They are read from SQLite, never from
 // in-memory uploader state, so status survives restarts.
 const (
@@ -43,6 +56,13 @@ const (
 	SettingUploadLastErrorAt     = "upload_last_error_at"
 	SettingUploadPausedCode      = "upload_paused_code"
 	SettingUploadPausedAt        = "upload_paused_at"
+	// SettingUploadSplitLimit and SettingUploadSplitUntil drive conflict
+	// isolation: after a 409 event_id_conflict on a multi-event batch, events
+	// up to SplitUntil (local event ID) are sent in batches of at most
+	// SplitLimit, halving on every further conflict, until the conflicting
+	// event is alone in its batch.
+	SettingUploadSplitLimit = "upload_split_limit"
+	SettingUploadSplitUntil = "upload_split_until_event"
 )
 
 // uploadTimeLayout is fixed width so lexicographic comparison in SQL matches
@@ -116,6 +136,9 @@ type LocalHold struct {
 	State   string
 	Code    string
 	Message string
+	// RecordLastError also records Code as the last sync error, for holds
+	// that mean the uploader itself misjudged an event (not routine holds).
+	RecordLastError bool
 }
 
 // BuiltBatch is the output of a BatchBuilder: the exact request body and the
@@ -145,6 +168,8 @@ type ClaimedBatch struct {
 	ClientEventIDs []string
 	// Attempt is the 1-based send attempt number for this batch.
 	Attempt int
+	// CreatedAt is when the batch was first built (its first attempt).
+	CreatedAt time.Time
 	// Resumed is true when the batch was created by an earlier attempt.
 	Resumed bool
 	// LeaseToken identifies this claim. Reschedule, pause, and fail calls must
@@ -174,6 +199,14 @@ func (db *DB) ClaimUploadBatch(ctx context.Context, opts ClaimOptions, build Bat
 	claimed, err := claimUploadBatchTx(ctx, tx, opts, build)
 	if err != nil {
 		tx.Rollback()
+		var be *buildError
+		if errors.As(err, &be) {
+			// The claim rolled back, so nothing else records why the outbox is
+			// stuck. Record it in its own transaction for status.
+			if recErr := db.recordLocalError(ctx, opts.Now, LocalCodeBuildFailed); recErr != nil {
+				return nil, fmt.Errorf("%w (and %v)", err, recErr)
+			}
+		}
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -220,17 +253,41 @@ func claimUploadBatchTx(ctx context.Context, tx *sql.Tx, opts ClaimOptions, buil
 		return nil, nil
 	}
 
+	split, err := loadSplitTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	for {
-		candidates, err := loadUploadCandidatesTx(ctx, tx, now, opts.MaxEvents)
+		limit, until := opts.MaxEvents, int64(0)
+		if split.active() {
+			if split.limit < limit {
+				limit = split.limit
+			}
+			until = split.until
+		}
+		candidates, err := loadUploadCandidatesTx(ctx, tx, now, limit, until)
 		if err != nil {
 			return nil, err
 		}
 		if len(candidates) == 0 {
-			return nil, nil
+			if !split.active() {
+				return nil, nil
+			}
+			// Isolation is over once no conflict suspect is still waiting to
+			// be batched; a suspect that is merely not due keeps it going.
+			done, err := splitFinishedTx(ctx, tx, split.until)
+			if err != nil || !done {
+				return nil, err
+			}
+			if err := clearSplitTx(ctx, tx); err != nil {
+				return nil, err
+			}
+			split = splitState{}
+			continue
 		}
 		built, err := build(candidates)
 		if err != nil {
-			return nil, fmt.Errorf("build upload batch: %w", err)
+			return nil, &buildError{err: err}
 		}
 		if err := applyHoldsTx(ctx, tx, now, candidates, built.Holds); err != nil {
 			return nil, err
@@ -246,15 +303,15 @@ func claimUploadBatchTx(ctx context.Context, tx *sql.Tx, opts ClaimOptions, buil
 }
 
 func claimOpenBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil, leaseToken string) (*ClaimedBatch, error) {
-	var batchID, body, nextAttempt string
+	var batchID, body, nextAttempt, createdAt string
 	var attempts int
 	err := tx.QueryRowContext(ctx, `
-		SELECT batch_id, body, attempts, next_attempt_at
+		SELECT batch_id, body, attempts, next_attempt_at, created_at
 		FROM upload_batches
 		WHERE state = ?
 		ORDER BY created_at, batch_id
 		LIMIT 1
-	`, BatchStateOpen).Scan(&batchID, &body, &attempts, &nextAttempt)
+	`, BatchStateOpen).Scan(&batchID, &body, &attempts, &nextAttempt, &createdAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -316,12 +373,15 @@ func claimOpenBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil, leaseTok
 		Body:           []byte(body),
 		ClientEventIDs: members,
 		Attempt:        attempts + 1,
+		CreatedAt:      parseUploadTimeOrZero(createdAt),
 		Resumed:        true,
 		LeaseToken:     leaseToken,
 	}, nil
 }
 
-func loadUploadCandidatesTx(ctx context.Context, tx *sql.Tx, now string, limit int) ([]UploadCandidate, error) {
+// loadUploadCandidatesTx loads due, unbatched outbox events oldest first.
+// until > 0 restricts them to local event IDs <= until (conflict isolation).
+func loadUploadCandidatesTx(ctx context.Context, tx *sql.Tx, now string, limit int, until int64) ([]UploadCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT u.event_id, e.client_event_id, e.character_guid, e.death_instant, e.ordinal,
 		       e.encounter_id, e.encounter_known,
@@ -330,9 +390,10 @@ func loadUploadCandidatesTx(ctx context.Context, tx *sql.Tx, now string, limit i
 		JOIN events e ON e.id = u.event_id
 		JOIN runs r ON r.id = e.run_id
 		WHERE u.state = ? AND u.batch_id IS NULL AND u.next_attempt_at <= ?
+		  AND (? = 0 OR u.event_id <= ?)
 		ORDER BY u.event_id
 		LIMIT ?
-	`, UploadStatePending, now, limit)
+	`, UploadStatePending, now, until, until, limit)
 	if err != nil {
 		return nil, fmt.Errorf("load upload candidates: %w", err)
 	}
@@ -393,6 +454,11 @@ func applyHoldsTx(ctx context.Context, tx *sql.Tx, now string, candidates []Uplo
 		`, hold.State, hold.Code, truncateMessage(hold.Message), now, hold.EventID, UploadStatePending); err != nil {
 			return fmt.Errorf("hold upload: %w", err)
 		}
+		if hold.RecordLastError {
+			if err := recordLastErrorTx(ctx, tx, now, BatchFailure{Code: hold.Code}); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -441,6 +507,7 @@ func createBatchTx(ctx context.Context, tx *sql.Tx, now, leaseUntil, leaseToken 
 		Body:           built.Body,
 		ClientEventIDs: clientIDs,
 		Attempt:        1,
+		CreatedAt:      parseUploadTimeOrZero(now),
 		LeaseToken:     leaseToken,
 	}, nil
 }
@@ -523,6 +590,9 @@ func (db *DB) AcknowledgeUploadBatch(ctx context.Context, batchID string, now ti
 		return fmt.Errorf("acknowledge batch: %w", err)
 	}
 	if err := setSettingTx(ctx, tx, SettingUploadLastSuccessAt, stamp); err != nil {
+		return err
+	}
+	if err := endFinishedSplitTx(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -626,7 +696,145 @@ func (db *DB) FailUploadBatch(ctx context.Context, claim *ClaimedBatch, now time
 	if err := recordLastErrorTx(ctx, tx, stamp, failure); err != nil {
 		return err
 	}
+	if err := endFinishedSplitTx(ctx, tx); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// SplitUploadBatch ends a multi-event batch the server rejected with 409
+// event_id_conflict. The response does not name the conflicting event, so the
+// members go back to pending outside any batch (due now), and later claims
+// send events up to the highest member in batches of at most limit. Each
+// further conflict halves the limit again, until the conflicting event is
+// alone in its batch and FailUploadBatch holds just that one. Members are
+// resent under new batchIds; the events themselves do not change.
+func (db *DB) SplitUploadBatch(ctx context.Context, claim *ClaimedBatch, now time.Time, limit int, failure BatchFailure) error {
+	if limit < 1 {
+		return fmt.Errorf("split batch: limit must be positive")
+	}
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin split transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	batchID := claim.BatchID
+	if err := checkLeaseTx(ctx, tx, claim); err != nil {
+		return err
+	}
+	var maxEventID sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT MAX(event_id) FROM uploads WHERE batch_id = ? AND state IN (?, ?)
+	`, batchID, UploadStateUploading, UploadStatePending).Scan(&maxEventID); err != nil {
+		return fmt.Errorf("split batch members: %w", err)
+	}
+	stamp := formatUploadTime(now)
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE uploads
+		SET state = ?, batch_id = NULL, batch_position = NULL, lease_expires_at = NULL, next_attempt_at = ?,
+		    last_http_status = ?, last_error_code = ?, last_error_message = ?, updated_at = ?
+		WHERE batch_id = ? AND state IN (?, ?)
+	`, UploadStatePending, stamp, failure.HTTPStatus, failure.Code, truncateMessage(failure.Message), stamp,
+		batchID, UploadStateUploading, UploadStatePending); err != nil {
+		return fmt.Errorf("split uploads: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE upload_batches
+		SET state = ?, completed_at = ?, last_http_status = ?, last_error_code = ?
+		WHERE batch_id = ?
+	`, BatchStateFailed, stamp, failure.HTTPStatus, failure.Code, batchID); err != nil {
+		return fmt.Errorf("split batch: %w", err)
+	}
+	split, err := loadSplitTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	until := maxEventID.Int64
+	if split.until > until {
+		until = split.until
+	}
+	if err := setSettingTx(ctx, tx, SettingUploadSplitLimit, strconv.Itoa(limit)); err != nil {
+		return err
+	}
+	if err := setSettingTx(ctx, tx, SettingUploadSplitUntil, strconv.FormatInt(until, 10)); err != nil {
+		return err
+	}
+	if err := recordLastErrorTx(ctx, tx, stamp, failure); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// splitState is the persisted conflict-isolation state (zero when inactive).
+type splitState struct {
+	limit int
+	until int64
+}
+
+func (s splitState) active() bool { return s.limit > 0 && s.until > 0 }
+
+func loadSplitTx(ctx context.Context, tx *sql.Tx) (splitState, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT key, value FROM settings WHERE key IN (?, ?)`,
+		SettingUploadSplitLimit, SettingUploadSplitUntil)
+	if err != nil {
+		return splitState{}, fmt.Errorf("load split state: %w", err)
+	}
+	defer rows.Close()
+	values := map[string]int64{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return splitState{}, fmt.Errorf("scan split state: %w", err)
+		}
+		// A damaged value must not wedge the outbox: it reads as no split.
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil && n > 0 {
+			values[key] = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return splitState{}, fmt.Errorf("iterate split state: %w", err)
+	}
+	limit, until := values[SettingUploadSplitLimit], values[SettingUploadSplitUntil]
+	if limit > math.MaxInt32 {
+		limit = math.MaxInt32
+	}
+	return splitState{limit: int(limit), until: until}, nil
+}
+
+// splitFinishedTx reports whether no conflict suspect (event ID <= until) is
+// still pending outside a batch.
+func splitFinishedTx(ctx context.Context, tx *sql.Tx, until int64) (bool, error) {
+	var waiting bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM uploads WHERE state = ? AND batch_id IS NULL AND event_id <= ?)
+	`, UploadStatePending, until).Scan(&waiting); err != nil {
+		return false, fmt.Errorf("check split progress: %w", err)
+	}
+	return !waiting, nil
+}
+
+// endFinishedSplitTx clears conflict isolation once its last suspect has
+// left pending (the claim path also clears it, but only runs when work is
+// due, and status should not report an isolation that is over).
+func endFinishedSplitTx(ctx context.Context, tx *sql.Tx) error {
+	split, err := loadSplitTx(ctx, tx)
+	if err != nil || !split.active() {
+		return err
+	}
+	done, err := splitFinishedTx(ctx, tx, split.until)
+	if err != nil || !done {
+		return err
+	}
+	return clearSplitTx(ctx, tx)
+}
+
+func clearSplitTx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key IN (?, ?)`,
+		SettingUploadSplitLimit, SettingUploadSplitUntil); err != nil {
+		return fmt.Errorf("clear split state: %w", err)
+	}
+	return nil
 }
 
 // UploadPause reports whether the uploader is paused and why.
@@ -824,8 +1032,14 @@ func (db *DB) GetUploadBatch(ctx context.Context, batchID string) (*UploadBatchR
 
 // UploadStatus is sync health read from SQLite.
 type UploadStatus struct {
-	Counts          map[string]int
-	OpenBatches     int
+	Counts      map[string]int
+	OpenBatches int
+	// OpenBatchAttempts and OpenBatchCreatedAt describe the oldest open
+	// batch (the one sent next), so status shows how long it has been stuck.
+	OpenBatchAttempts  int
+	OpenBatchCreatedAt *time.Time
+	// SplitLimit is non-zero while a 409 event_id_conflict is being isolated.
+	SplitLimit      int
 	NextAttemptAt   *time.Time
 	LastSuccessAt   *time.Time
 	LastErrorCode   string
@@ -859,6 +1073,16 @@ func (db *DB) UploadStatus(ctx context.Context) (UploadStatus, error) {
 	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM upload_batches WHERE state = ?`, BatchStateOpen).Scan(&status.OpenBatches); err != nil {
 		return status, fmt.Errorf("count open batches: %w", err)
 	}
+	if status.OpenBatches > 0 {
+		var created string
+		err := db.sql.QueryRowContext(ctx, `
+			SELECT attempts, created_at FROM upload_batches WHERE state = ? ORDER BY created_at, batch_id LIMIT 1
+		`, BatchStateOpen).Scan(&status.OpenBatchAttempts, &created)
+		if err != nil {
+			return status, fmt.Errorf("oldest open batch: %w", err)
+		}
+		status.OpenBatchCreatedAt = optionalUploadTime(created)
+	}
 	var next sql.NullString
 	if err := db.sql.QueryRowContext(ctx, `SELECT MIN(next_attempt_at) FROM uploads WHERE state = ?`, UploadStatePending).Scan(&next); err != nil {
 		return status, fmt.Errorf("next attempt: %w", err)
@@ -872,7 +1096,7 @@ func (db *DB) UploadStatus(ctx context.Context) (UploadStatus, error) {
 	settings := map[string]string{}
 	for _, key := range []string{
 		SettingUploadLastSuccessAt, SettingUploadLastErrorCode, SettingUploadLastErrorStatus,
-		SettingUploadLastErrorAt, SettingUploadPausedCode, SettingUploadPausedAt,
+		SettingUploadLastErrorAt, SettingUploadPausedCode, SettingUploadPausedAt, SettingUploadSplitLimit,
 	} {
 		value, err := db.GetSetting(ctx, key)
 		if err != nil {
@@ -886,6 +1110,9 @@ func (db *DB) UploadStatus(ctx context.Context) (UploadStatus, error) {
 	status.LastErrorAt = optionalUploadTime(settings[SettingUploadLastErrorAt])
 	status.PausedCode = settings[SettingUploadPausedCode]
 	status.PausedAt = optionalUploadTime(settings[SettingUploadPausedAt])
+	if n, err := strconv.Atoi(settings[SettingUploadSplitLimit]); err == nil && n > 0 {
+		status.SplitLimit = n
+	}
 	return status, nil
 }
 
@@ -936,6 +1163,33 @@ func (db *DB) CaptureStatus(ctx context.Context) (CaptureStatus, error) {
 	return status, nil
 }
 
+func parseUploadTimeOrZero(value string) time.Time {
+	t, err := parseUploadTime(value)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// buildError marks a BatchBuilder failure, so ClaimUploadBatch can record it.
+type buildError struct{ err error }
+
+func (e *buildError) Error() string { return "build upload batch: " + e.err.Error() }
+func (e *buildError) Unwrap() error { return e.err }
+
+// recordLocalError stores a local sync error (no HTTP status) for status.
+func (db *DB) recordLocalError(ctx context.Context, now time.Time, code string) error {
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin record error transaction: %w", err)
+	}
+	defer tx.Rollback()
+	if err := recordLastErrorTx(ctx, tx, formatUploadTime(now), BatchFailure{Code: code}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func optionalUploadTime(value string) *time.Time {
 	if value == "" {
 		return nil
@@ -983,15 +1237,17 @@ func setSettingTx(ctx context.Context, tx *sql.Tx, key, value string) error {
 }
 
 // truncateMessage bounds stored server or local messages. Messages never
-// contain request bodies or credentials; the bound is defensive.
+// contain request bodies or credentials; the bound is defensive. Control
+// characters (C0, DEL and C1) become spaces, so a stored message cannot carry
+// terminal escape sequences to the operator's console.
 func truncateMessage(message string) string {
 	const max = 256
 	message = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
-	}, message)
+	}, strings.ToValidUTF8(message, "�"))
 	return truncateUTF8(message, max)
 }
 

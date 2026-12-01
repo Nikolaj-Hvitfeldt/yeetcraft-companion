@@ -2,8 +2,10 @@ package uploader
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/storage"
 )
@@ -58,6 +60,15 @@ func EventFromCandidate(c storage.UploadCandidate) DeathEvent {
 // batchBuilder returns a storage.BatchBuilder that validates every candidate
 // locally, holds the ones that must not be sent, and marshals the rest.
 func batchBuilder(random io.Reader, installationID string) storage.BatchBuilder {
+	return batchBuilderWithCheck(random, installationID, func(body []byte) error {
+		_, err := DecodeRequest(body)
+		return err
+	})
+}
+
+// batchBuilderWithCheck is batchBuilder with the body self-check injectable,
+// so tests can exercise a self-check failure that local validation missed.
+func batchBuilderWithCheck(random io.Reader, installationID string, selfCheck func([]byte) error) storage.BatchBuilder {
 	return func(candidates []storage.UploadCandidate) (storage.BuiltBatch, error) {
 		var built storage.BuiltBatch
 		var events []DeathEvent
@@ -127,8 +138,29 @@ func batchBuilder(random io.Reader, installationID string) storage.BatchBuilder 
 				return built, nil
 			}
 			// Self-check with the same strict decoder the mock server uses.
-			if _, err := DecodeRequest(body); err != nil {
-				return built, fmt.Errorf("built batch fails contract validation: %w", err)
+			if err := selfCheck(body); err != nil {
+				var v *ValidationError
+				if !errors.As(err, &v) || v.Index < 0 || v.Index >= len(events) {
+					// Not attributable to one event: fail the claim (it is
+					// recorded as local_build_failed for status).
+					return built, fmt.Errorf("built batch fails contract validation: %w", err)
+				}
+				// Local validation missed something about this event. Hold it,
+				// so one bad event cannot block every later upload, and build
+				// the batch again from the rest.
+				built.Holds = append(built.Holds, storage.LocalHold{
+					EventID:         eventIDs[v.Index],
+					State:           storage.UploadStateFailed,
+					Code:            "local_" + strings.TrimPrefix(v.Code, "local_"),
+					Message:         "built request failed the contract self-check before upload",
+					RecordLastError: true,
+				})
+				events = append(events[:v.Index:v.Index], events[v.Index+1:]...)
+				eventIDs = append(eventIDs[:v.Index:v.Index], eventIDs[v.Index+1:]...)
+				if len(events) == 0 {
+					return built, nil
+				}
+				continue
 			}
 			built.BatchID = batchID
 			built.Body = body

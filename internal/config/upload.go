@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 )
 
@@ -56,7 +59,7 @@ type UploadConfig struct {
 	APIKey  Secret
 }
 
-// LoadUpload reads upload settings. readFile is os.ReadFile in production.
+// LoadUpload reads upload settings. readFile is ReadKeyFile in production.
 func LoadUpload(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (UploadConfig, error) {
 	baseURL, _ := lookup(envAPIBaseURL)
 	baseURL = strings.TrimSpace(baseURL)
@@ -72,6 +75,14 @@ func LoadUpload(lookup func(string) (string, bool), readFile func(string) ([]byt
 		if err != nil {
 			return UploadConfig{}, fmt.Errorf("%w: cannot read %s", ErrUploadCredentialFile, envAPIKeyFile)
 		}
+		if len(raw) > MaxAPIKeyFileBytes {
+			return UploadConfig{}, fmt.Errorf("%w: %s is larger than %d bytes; is it the right file?", ErrUploadCredentialFile, envAPIKeyFile, MaxAPIKeyFileBytes)
+		}
+		if isUTF16(raw) {
+			// Windows PowerShell 5.1 `>` and Out-File write UTF-16 by default.
+			return UploadConfig{}, fmt.Errorf("%w: %s looks UTF-16 encoded; save it as ASCII or UTF-8 (in PowerShell: Set-Content -Encoding ascii)", ErrUploadCredentialFile, envAPIKeyFile)
+		}
+		raw = bytes.TrimPrefix(raw, utf8BOM) // Notepad and PowerShell 7 may add one
 		key := strings.TrimSpace(string(raw))
 		if key == "" || strings.ContainsAny(key, "\r\n") {
 			return UploadConfig{}, fmt.Errorf("%w: %s must contain exactly one non-empty line", ErrUploadCredentialFile, envAPIKeyFile)
@@ -79,6 +90,31 @@ func LoadUpload(lookup func(string) (string, bool), readFile func(string) ([]byt
 		return credentialConfig(baseURL, key, envAPIKeyFile)
 	}
 	return UploadConfig{}, ErrUploadCredentialMissing
+}
+
+// MaxAPIKeyFileBytes caps COMPANION_API_KEY_FILE. A key is under 100 bytes;
+// the cap stops a wrong path from loading a large file into memory.
+const MaxAPIKeyFileBytes = 4096
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// isUTF16 reports a UTF-16 byte-order mark, or NUL bytes (UTF-16 text
+// without a BOM; a NUL never appears in a valid ASCII key).
+func isUTF16(raw []byte) bool {
+	return bytes.HasPrefix(raw, []byte{0xFF, 0xFE}) || bytes.HasPrefix(raw, []byte{0xFE, 0xFF}) ||
+		bytes.IndexByte(raw, 0) >= 0
+}
+
+// ReadKeyFile reads COMPANION_API_KEY_FILE for LoadUpload, reading at most
+// one byte past MaxAPIKeyFileBytes so an oversized file is rejected without
+// being loaded whole.
+func ReadKeyFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, MaxAPIKeyFileBytes+1))
 }
 
 func credentialConfig(baseURL, key, source string) (UploadConfig, error) {

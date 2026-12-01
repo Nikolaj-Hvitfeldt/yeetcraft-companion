@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -20,8 +19,9 @@ const reviewUsage = `usage:
   review ignore  <id>... --reason <text>              needs_review|held → ignored (kept locally, never deleted)
   review ignore  --code <reason-code> --reason <text> ignore every item needing review with that reason code
   review restore <id>... [--reason <text>]            ignored → pending (held events: ignored → held)
-<id> is the local number from review list, a clientEventId, or a unique prefix of one (8+ chars).
-All commands accept --db-path <path>.`
+<id> is the local number from review list, a clientEventId, or a unique prefix of one
+(8+ characters after "sha256:" or "local:held:").
+All commands accept --db-path <path>. Exit codes: 0 ok, 1 failure, 2 configuration error, 64 usage error.`
 
 // runReview dispatches review subcommands.
 func runReview(ctx context.Context, args []string, cio commandIO) int {
@@ -41,24 +41,7 @@ func runReview(ctx context.Context, args []string, cio commandIO) int {
 		return exitOK
 	default:
 		fmt.Fprintf(cio.Stderr, "review: unknown command %q\n%s\n", sub, reviewUsage)
-		return exitFailure
-	}
-}
-
-// parseInterleaved parses flags that may follow positional arguments
-// ("review ignore 12 --reason x") and returns the positional arguments.
-func parseInterleaved(flags *flag.FlagSet, args []string) ([]string, error) {
-	var positional []string
-	for {
-		if err := flags.Parse(args); err != nil {
-			return nil, err
-		}
-		rest := flags.Args()
-		if len(rest) == 0 {
-			return positional, nil
-		}
-		positional = append(positional, rest[0])
-		args = rest[1:]
+		return exitUsage
 	}
 }
 
@@ -67,15 +50,18 @@ func runReviewList(ctx context.Context, args []string, cio commandIO) int {
 	state := flags.String("state", "", "only this state: held, needs_review, failed, ignored, pending, uploaded, …")
 	all := flags.Bool("all", false, "every captured event, including uploaded and ignored")
 	hints := flags.Bool("hints", false, "outbox events (not held or ignored) with a low-confidence cause or a possible_yeet hint")
-	pos, err := parseInterleaved(flags, args)
-	if err != nil || len(pos) != 0 {
+	pos, code, ok := parseFlags(flags, args)
+	if !ok {
+		return code
+	}
+	if len(pos) != 0 {
 		fmt.Fprintln(cio.Stderr, reviewUsage)
-		return exitFailure
+		return exitUsage
 	}
 	if *state != "" && !storage.ValidDisposition(*state) {
 		// A typo must not look like an empty queue.
 		fmt.Fprintf(cio.Stderr, "review list: unknown state %q (one of: %s)\n", *state, strings.Join(storage.AllDispositions, ", "))
-		return exitFailure
+		return exitUsage
 	}
 	db, code := openExistingDB(resolveDBPath(*dbFlag, cio.Lookup), cio.Stderr)
 	if db == nil {
@@ -142,7 +128,7 @@ func writeReviewTable(w io.Writer, items []storage.ReviewItem) {
 			hint = "possible_yeet"
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			it.EventID, it.Disposition, dash(it.Code), eventTime(it), dungeonLabel(it.Run), runLabel(it.Run),
+			it.EventID, it.Disposition, dash(printable(it.Code)), eventTime(it), dungeonLabel(it.Run), runLabel(it.Run),
 			it.CharacterGUID, a.Confidence, hint)
 	}
 	tw.Flush()
@@ -150,10 +136,13 @@ func writeReviewTable(w io.Writer, items []storage.ReviewItem) {
 
 func runReviewShow(ctx context.Context, args []string, cio commandIO) int {
 	flags, dbFlag := newFlags("review show", cio.Stderr)
-	pos, err := parseInterleaved(flags, args)
-	if err != nil || len(pos) != 1 {
+	pos, code, ok := parseFlags(flags, args)
+	if !ok {
+		return code
+	}
+	if len(pos) != 1 {
 		fmt.Fprintln(cio.Stderr, "usage: review show <id> [--db-path <path>]")
-		return exitFailure
+		return exitUsage
 	}
 	db, code := openExistingDB(resolveDBPath(*dbFlag, cio.Lookup), cio.Stderr)
 	if db == nil {
@@ -166,8 +155,12 @@ func runReviewShow(ctx context.Context, args []string, cio commandIO) int {
 		return exitFailure
 	}
 	items, err := db.ListReviewItems(ctx, storage.ReviewFilter{EventIDs: []int64{id}})
-	if err != nil || len(items) != 1 {
+	if err != nil {
 		fmt.Fprintf(cio.Stderr, "review show: %v\n", err)
+		return exitFailure
+	}
+	if len(items) != 1 {
+		fmt.Fprintf(cio.Stderr, "review show: event %d not found (got %d rows)\n", id, len(items))
 		return exitFailure
 	}
 	history, err := db.ListReviewActions(ctx, id)
@@ -184,13 +177,13 @@ func writeReviewItem(w io.Writer, it storage.ReviewItem, history []storage.Revie
 	fmt.Fprintf(w, "Item %d  %s\n", it.EventID, it.ClientEventID)
 	state := it.Disposition
 	if it.Code != "" {
-		state += " (" + it.Code + ")"
+		state += " (" + printable(it.Code) + ")"
 	}
 	fmt.Fprintf(w, "  state:          %s\n", state)
 	if it.NeedsAttention() || it.Disposition == storage.DispositionIgnored {
 		r := review.Explain(it)
 		if r.Summary != "" {
-			fmt.Fprintf(w, "  why:            %s\n", r.Summary)
+			fmt.Fprintf(w, "  why:            %s\n", printable(r.Summary))
 		}
 		if it.Disposition == storage.DispositionIgnored {
 			fmt.Fprintf(w, "  next step:      `%s review restore %d` puts it back\n", appName, it.EventID)
@@ -198,7 +191,7 @@ func writeReviewItem(w io.Writer, it storage.ReviewItem, history []storage.Revie
 				fmt.Fprintf(w, "  note:           %s\n", review.ServerHeldIgnoreNote)
 			}
 		} else if r.Next != "" {
-			fmt.Fprintf(w, "  next step:      %s\n", r.Next)
+			fmt.Fprintf(w, "  next step:      %s\n", printable(r.Next))
 		}
 	}
 	fmt.Fprintf(w, "  player:         %s\n", it.CharacterGUID)
@@ -226,11 +219,11 @@ func writeReviewItem(w io.Writer, it storage.ReviewItem, history []storage.Revie
 		if u.Outcome != "" {
 			line += ", server outcome " + u.Outcome
 			if u.OutcomeCode != "" && u.OutcomeCode != u.Outcome {
-				line += " (" + u.OutcomeCode + ")"
+				line += " (" + printable(u.OutcomeCode) + ")"
 			}
 		}
 		if u.ServerEventID != "" {
-			line += ", serverEventId " + u.ServerEventID
+			line += ", serverEventId " + printable(u.ServerEventID)
 		}
 		fmt.Fprintf(w, "  upload:         %s\n", line)
 	} else {
@@ -295,15 +288,18 @@ func runReviewAction(ctx context.Context, action string, args []string, cio comm
 	if action == storage.ReviewActionIgnore {
 		codeFilter = flags.String("code", "", "ignore every item needing review with this reason code")
 	}
-	refs, err := parseInterleaved(flags, args)
+	refs, code, ok := parseFlags(flags, args)
+	if !ok {
+		return code
+	}
 	bulk := codeFilter != nil && *codeFilter != ""
-	if err != nil || (len(refs) == 0 && !bulk) || (len(refs) > 0 && bulk) {
+	if (len(refs) == 0 && !bulk) || (len(refs) > 0 && bulk) {
 		fmt.Fprintln(cio.Stderr, reviewUsage)
-		return exitFailure
+		return exitUsage
 	}
 	if action == storage.ReviewActionIgnore && strings.TrimSpace(*reason) == "" {
 		fmt.Fprintln(cio.Stderr, "review ignore: --reason is required (it is kept in the audit log)")
-		return exitFailure
+		return exitUsage
 	}
 	db, code := openExistingDB(resolveDBPath(*dbFlag, cio.Lookup), cio.Stderr)
 	if db == nil {
@@ -351,9 +347,12 @@ func runReviewAction(ctx context.Context, action string, args []string, cio comm
 		return exitFailure
 	}
 	ids := make([]int64, 0, len(applied))
+	toPending := false
 	for _, tr := range applied {
-		fmt.Fprintf(cio.Stdout, "review %s: #%d %s → %s\n", action, tr.EventID, tr.From, tr.To)
+		// The full clientEventId shows which event a prefix ref resolved to.
+		fmt.Fprintf(cio.Stdout, "review %s: #%d %s %s → %s\n", action, tr.EventID, tr.ClientEventID, tr.From, tr.To)
 		ids = append(ids, tr.EventID)
+		toPending = toPending || tr.To == storage.DispositionPending
 	}
 	if action == storage.ReviewActionIgnore {
 		// A local ignore cannot withdraw the server's quarantined copy.
@@ -366,7 +365,7 @@ func runReviewAction(ctx context.Context, action string, args []string, cio comm
 			}
 		}
 	}
-	if action != storage.ReviewActionIgnore {
+	if toPending {
 		fmt.Fprintln(cio.Stdout, "Pending items upload on the next capture poll or `"+appName+" retry`.")
 	}
 	return exitOK
