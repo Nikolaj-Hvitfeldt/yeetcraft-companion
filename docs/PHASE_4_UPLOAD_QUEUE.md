@@ -322,12 +322,14 @@ go test -tags e2e -run TestLive -v ./internal/uploader/
   timestamp resolution is authoritative; a hint can be added once the
   companion can read Yeetcraft season IDs.
 - **Credential storage:** environment variable or local file for the headless
-  phase; Windows Credential Manager with the Wails shell (Phase 6).
+  CLI; the Phase 6 desktop app stores the key in Windows Credential Manager
+  ([PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md#data-and-secrets)).
 - **Encounter after restart:** capture restores the active run after a
   restart but not an active boss encounter, so a death right after a restart
   mid-boss is recorded as trash. That is a Phase 2 capture limitation; the
   uploader sends what capture persisted.
-- **Retention:** uploaded rows and acknowledged batch bodies are kept
-  indefinitely for diagnostics; a pruning policy belongs with the Phase 6
-  retention UI.
+- **Retention:** the CLI keeps uploaded rows and acknowledged batch bodies
+  indefinitely; the Phase 6 desktop app prunes acknowledged history older than
+  its retention window (default 90 days) with `storage.PruneAcknowledged`
+  ([PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md#retention-plan-74)).
 - `go test -race` needs cgo and was not run locally (Windows, no C compiler).
