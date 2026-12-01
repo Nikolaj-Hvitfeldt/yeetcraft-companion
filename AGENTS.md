@@ -124,8 +124,8 @@ Phases 2, 4, and 5 (companion side) are merged to `dev`, followed by the
 2026-12 review fixes ([docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md)).
 The uploader was verified locally against Yeetcraft's Phase 3 ingest (Yeetcraft
 PR #8). Phase 6 (Wails desktop app) is implemented
-([docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md)); its clean-machine test is
-open.**
+([docs/PHASE_6_DESKTOP.md](docs/PHASE_6_DESKTOP.md)); it runs on the owner's
+PC only for now, so the clean-machine test is waived until it is shared.**
 
 - Phase 2 delivers CLI-first headless capture (`cmd/yeetcraft-companion`), SQLite
   persistence, log watching, contract IDs, and fail-closed config. **No HTTP

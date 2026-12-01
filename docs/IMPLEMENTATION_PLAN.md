@@ -3,7 +3,7 @@
 | Field | Value |
 | ----- | ----- |
 | **Status** | Active |
-| **Current milestone** | Companion Phases 2, 4, and 5 merged to `dev`, plus the 2026-12 review fixes ([CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md)). Yeetcraft Phase 3 ingest and Phase 5 website review merged to Yeetcraft `dev`. Not yet run against the hosted backend. Phase 6 (Wails desktop app) implemented ([PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md)); clean-machine test open |
+| **Current milestone** | Companion Phases 2, 4, and 5 merged to `dev`, plus the 2026-12 review fixes ([CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md)). Yeetcraft Phase 3 ingest and Phase 5 website review merged to Yeetcraft `dev`. Not yet run against the hosted backend. Phase 6 (Wails desktop app) implemented ([PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md)); clean-machine test waived while it runs on the owner's PC only |
 | **Canonical repository** | [yeetcraft-companion](https://github.com/Nikolaj-Hvitfeldt/yeetcraft-companion) |
 | **Related repository** | [yeetcraft](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft) (website, backend, PostgreSQL, API, canonical companion contract) |
 | **Last updated** | 2026-12-01 |
@@ -20,8 +20,8 @@ Automatic capture, local processing, and reliable upload of Mythic+ death events
 
 **Current state:** The headless companion captures, stores, reviews, and
 uploads deaths, and Yeetcraft accepts them through the frozen v1 contract. Both
-sides were verified together on a local server; the hosted rollout and the
-clean-machine test of the Phase 6 desktop app remain. One logger tracking every configured character
+sides were verified together on a local server; the hosted rollout
+remains. One logger tracking every configured character
 remains a valid capture model, as long as each character is tracked by exactly
 one installation ([YEETCRAFT_INTEGRATION.md](./YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character)).
 
@@ -156,8 +156,9 @@ tests, smoke evidence, and the clean-machine steps:
   SHA-256 checksums, release note template; uninstall keeps data unless the
   user ticks "delete my data". CI builds it and checks install, upgrade, and
   uninstall. No signing or auto-update.
-- **Exit criterion open:** the clean-machine test needs Windows Sandbox or a
-  fresh PC; owner steps are in PHASE_6_DESKTOP.md.
+- **Exit criterion waived (owner, 2026-12-01):** the app runs only on the
+  owner's PC for now, so the clean-machine test is skipped. Run it (steps in
+  PHASE_6_DESKTOP.md) before distributing the installer.
 
 ---
 
@@ -963,7 +964,8 @@ disappears: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md). The website
 classification and correction flow (death → yeet preserving totals) is
 Yeetcraft work, merged in Yeetcraft PR #9.
 
-**Phase 6 (Wails): implemented**, clean-machine exit criterion open:
+**Phase 6 (Wails): implemented**; the clean-machine exit criterion is waived
+while the app runs only on the owner's PC:
 [PHASE_6_DESKTOP.md](./PHASE_6_DESKTOP.md).
 
 See phase table above. Each phase requires its deliverables complete and exit criteria met before the next phase begins. Phase 8 (addon) remains **optional** and must not block MVP delivery.
