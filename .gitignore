@@ -66,7 +66,14 @@ Desktop.ini
 .classpath
 .settings/
 
-# Wails / frontend build artifacts (future)
+# Wails desktop app (cmd/yeetcraft-companion-desktop): keep its build/
+# customisations (icon, manifest, NSIS script), ignore generated output.
+!cmd/yeetcraft-companion-desktop/build/
+cmd/yeetcraft-companion-desktop/build/bin/
+cmd/yeetcraft-companion-desktop/build/windows/installer/wails_tools.nsh
+cmd/yeetcraft-companion-desktop/build/windows/installer/tmp/
+cmd/yeetcraft-companion-desktop/frontend/wailsjs/
+cmd/yeetcraft-companion-desktop/frontend/package.json.md5
 frontend/node_modules/
 frontend/dist/
 

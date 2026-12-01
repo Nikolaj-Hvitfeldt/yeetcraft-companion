@@ -169,7 +169,7 @@ func mapSync(rt runtimeState, uploadEnabled bool, us storage.UploadStatus) Healt
 	case !uploadEnabled:
 		detail := "No Yeetcraft API URL is set, so deaths stay in the local database."
 		if pending > 0 {
-			detail = fmt.Sprintf("%d deaths are stored locally and will upload once an API URL is set.", pending)
+			detail = deaths(pending) + " stored locally; they upload once an API URL is set."
 		}
 		return Health{SyncOff, "Upload off", detail, LevelIdle}
 	case us.PausedCode != "":
@@ -178,13 +178,13 @@ func mapSync(rt runtimeState, uploadEnabled bool, us storage.UploadStatus) Healt
 			detail = "The server certificate could not be verified. Check the PC clock, the API URL, and any antivirus or proxy that inspects HTTPS, then use Retry now."
 		}
 		if pending > 0 {
-			detail += fmt.Sprintf(" %d deaths are waiting safely in the local database.", pending)
+			detail += " " + deaths(pending) + " waiting safely in the local database."
 		}
 		return Health{SyncAuthPaused, "Upload paused", detail, LevelError}
 	case rt.Paused && pending > 0:
-		return Health{SyncPaused, "Paused", fmt.Sprintf("%d deaths are waiting in the local database; they upload after you resume.", pending), LevelWarn}
+		return Health{SyncPaused, "Paused", deaths(pending) + " waiting in the local database; they upload after you resume.", LevelWarn}
 	case pending > 0 && us.LastErrorCode != "" && (us.LastSuccessAt == nil || (us.LastErrorAt != nil && us.LastErrorAt.After(*us.LastSuccessAt))):
-		detail := fmt.Sprintf("%d deaths waiting. The last attempt failed (%s); they are safe locally and retry automatically", pending, errorLabel(us))
+		detail := fmt.Sprintf("%s waiting. The last attempt failed (%s); they are safe locally and retry automatically", deaths(pending), errorLabel(us))
 		if us.NextAttemptAt != nil {
 			detail += ", next " + humanUntil(*us.NextAttemptAt)
 		}
@@ -192,7 +192,7 @@ func mapSync(rt runtimeState, uploadEnabled bool, us storage.UploadStatus) Healt
 	case pending > 0:
 		return Health{SyncSending, fmt.Sprintf("%d waiting to upload", pending), "Captured deaths upload in the background.", LevelWarn}
 	case attention > 0:
-		return Health{SyncAttention, "Needs review", fmt.Sprintf("%d deaths were not accepted as they are; see Review.", attention), LevelWarn}
+		return Health{SyncAttention, "Needs review", deaths(attention) + " not accepted as captured; see Review.", LevelWarn}
 	case c[storage.UploadStateUploaded] > 0 || us.LastSuccessAt != nil:
 		detail := "Every uploadable death captured here has been acknowledged by Yeetcraft."
 		if us.LastSuccessAt != nil {
@@ -278,4 +278,12 @@ func humanUntil(t time.Time) string {
 	default:
 		return fmt.Sprintf("in %d min", int(d.Minutes())+1)
 	}
+}
+
+// deaths renders "1 death" / "3 deaths".
+func deaths(n int) string {
+	if n == 1 {
+		return "1 death"
+	}
+	return fmt.Sprintf("%d deaths", n)
 }

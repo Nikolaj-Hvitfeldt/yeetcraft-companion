@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'" />
+    <title>Yeetcraft Companion</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <nav id="sidebar" hidden>
+        <div class="brand">
+          <img src="logo.svg" alt="" width="28" height="28" />
+          <span>Yeetcraft Companion</span>
+        </div>
+        <button class="nav" data-screen="home">Home</button>
+        <button class="nav" data-screen="review">Review <span id="review-badge" class="badge" hidden></span></button>
+        <button class="nav" data-screen="diagnostics">Diagnostics</button>
+        <button class="nav" data-screen="settings">Settings</button>
+        <div class="sidebar-foot">
+          <button id="hide-to-tray" class="link">Hide to tray</button>
+          <div id="version" class="muted small"></div>
+        </div>
+      </nav>
+      <main id="main">
+        <p class="muted">Loading…</p>
+      </main>
+    </div>
+    <div id="toast" role="status" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>

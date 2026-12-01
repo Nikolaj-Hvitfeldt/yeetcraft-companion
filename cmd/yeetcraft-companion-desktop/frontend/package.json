@@ -1,0 +1,11 @@
+{
+  "name": "yeetcraft-companion-desktop-frontend",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Dashboard UI for the Yeetcraft Companion desktop app. Plain HTML/CSS/JS with no runtime or build dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}
