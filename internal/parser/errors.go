@@ -15,8 +15,6 @@ const (
 )
 
 var (
-	ErrLineTooLong              = errors.New("combat log line exceeds maximum size")
-	ErrReaderTerminal           = errors.New("line reader is in a terminal failed state")
 	ErrUnsupportedFormatVersion = errors.New("unsupported combat log format version")
 	ErrUnsupportedProject       = errors.New("unsupported combat log project")
 	ErrMalformedCSV             = errors.New("malformed combat log CSV")

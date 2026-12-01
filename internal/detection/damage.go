@@ -196,7 +196,7 @@ func extractCreatureID(sourceGUID string) (int64, bool) {
 	if len(parts) < 6 {
 		return 0, false
 	}
-	id, ok := parseInt64(parts[5])
+	id, ok := parser.ParseInt64(parts[5])
 	if !ok || id < 1 {
 		return 0, false
 	}

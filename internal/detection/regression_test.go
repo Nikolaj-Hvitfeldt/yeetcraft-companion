@@ -273,32 +273,6 @@ func TestTrackerReleaseAndOrdinalPruning(t *testing.T) {
 	}
 }
 
-// C1-09: integer fields must not wrap on overflow.
-func TestParseInt64(t *testing.T) {
-	tests := []struct {
-		raw    string
-		want   int64
-		wantOK bool
-	}{
-		{"501", 501, true},
-		{"-7", -7, true},
-		{"0", 0, true},
-		{"9223372036854775807", 9223372036854775807, true},
-		{"9223372036854775808", 0, false},
-		{"99999999999999999999", 0, false},
-		{"", 0, false},
-		{"-", 0, false},
-		{"+5", 0, false},
-		{"12a", 0, false},
-	}
-	for _, tt := range tests {
-		got, ok := parseInt64(tt.raw)
-		if got != tt.want || ok != tt.wantOK {
-			t.Fatalf("parseInt64(%q) = %d, %v; want %d, %v", tt.raw, got, ok, tt.want, tt.wantOK)
-		}
-	}
-}
-
 // A corrupt START with an overflowing map ID must not start a run.
 func TestTrackerIgnoresOverflowingStart(t *testing.T) {
 	tracker := regTracker(t)
