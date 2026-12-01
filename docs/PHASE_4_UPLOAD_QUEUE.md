@@ -147,9 +147,13 @@ yeetcraft-companion --log-file <path> [--once]     capture; uploads in the backg
 yeetcraft-companion status                         capture health and sync health, from SQLite
 yeetcraft-companion retry [--no-send]              retry now (keeps attempt history, clears pause)
 yeetcraft-companion requeue --state failed|needs_review
-yeetcraft-companion ignore  --event <clientEventId>   needs_review → ignored
+yeetcraft-companion ignore  --event <clientEventId> --reason <text>   needs_review → ignored
 yeetcraft-companion restore --event <clientEventId>   ignored → pending
 ```
+
+Since Phase 5 these transitions are audited in `review_actions`, `ignore`
+requires `--reason`, and the per-item `review` commands cover held events too
+([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md)).
 
 `status` reports **capture health** (events, held events, runs, active run,
 last capture commit) separately from **sync health** (pending + in flight,

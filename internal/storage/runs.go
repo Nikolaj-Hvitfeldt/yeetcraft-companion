@@ -12,7 +12,26 @@ const (
 	RunStatusActive    = "active"
 	RunStatusCompleted = "completed"
 	RunStatusAbandoned = "abandoned"
+	// RunStatusUnbound marks the local placeholder run (UnboundRunID).
+	RunStatusUnbound = "unbound"
 )
+
+// UnboundRunID is a local placeholder run for deaths observed before any
+// Mythic+ run started (or whose run start could not be resolved). events.run_id
+// is NOT NULL, and dropping such a death would make it disappear silently, so
+// it is held under this placeholder instead. The placeholder is never uploaded
+// and is not counted as a run.
+const UnboundRunID = "local:unbound"
+
+// UnboundRunInput is the RunInput for the UnboundRunID placeholder.
+func UnboundRunInput() RunInput {
+	return RunInput{
+		ClientRunID:  UnboundRunID,
+		Status:       RunStatusUnbound,
+		MetadataJSON: "{}",
+		StartedAt:    time.Unix(0, 0).UTC(),
+	}
+}
 
 // RunRecord is a persisted Mythic+ run with deterministic client_run_id.
 type RunRecord struct {

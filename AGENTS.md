@@ -95,7 +95,7 @@ internal/session/          Active M+ session state
 internal/storage/          Local persistence (SQLite planned)
 internal/uploader/         Yeetcraft HTTP client
 internal/contracttest/     Test-only access to the canonical contract (checksum-verified)
-internal/review/           Pre-upload review flow
+internal/review/           Local review hints: cause confidence, possible_yeet, reason text (Phase 5)
 testdata/logs/             Synthetic fixtures
 docs/                      Plans and integration notes
 ```
@@ -113,8 +113,8 @@ docs/                      Plans and integration notes
 Follow [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md). **Phase 0
 was accepted for MVP progression on 2026-09-18. Phase 1 contract review merged.
 Phase 2 headless capture is merged to `dev`. Phase 4 companion upload queue is
-implemented on `claude/phase-4-uploader-805a01` and mock-tested; real end-to-end
-waits on Yeetcraft Phase 3 ingest.**
+merged to `dev` and verified locally against Yeetcraft PR #8. Phase 5 companion
+local review is implemented on `claude/phase-5-companion-review-df6181`.**
 
 - Phase 2 delivers CLI-first headless capture (`cmd/yeetcraft-companion`), SQLite
   persistence, log watching, contract IDs, and fail-closed config. **No HTTP
@@ -124,8 +124,14 @@ waits on Yeetcraft Phase 3 ingest.**
   ([docs/PHASE_4_UPLOAD_QUEUE.md](docs/PHASE_4_UPLOAD_QUEUE.md)). Contract tests
   read the canonical Yeetcraft files through `internal/contracttest`
   (checksum-verified, read-only); never copy them into this repo.
-- Phase 3 (Yeetcraft ingest) is Yeetcraft-side work. Phase 5+ remain deferred
-  per the implementation plan unless explicitly scoped.
+- Phase 5 (companion side) adds `internal/review` (local cause confidence and a
+  `possible_yeet` hint), the audited `review` commands, and the `status`
+  review section ([docs/PHASE_5_LOCAL_REVIEW.md](docs/PHASE_5_LOCAL_REVIEW.md)).
+  Local hints never change the upload payload; the Yeetcraft website is the
+  only classification authority.
+- Phase 3 (Yeetcraft ingest) and Phase 5 website classification are
+  Yeetcraft-side work. Phase 6+ remain deferred per the implementation plan
+  unless explicitly scoped.
 - Wails is Phase 6. Do not treat desktop-shell timing as an open Phase 1/2 decision.
 
 ## Definition of done

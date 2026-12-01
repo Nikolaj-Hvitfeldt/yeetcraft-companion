@@ -15,6 +15,9 @@ type FileState struct {
 	ByteOffset      int64
 	PartialLine     string
 	ParserStateJSON string
+	// LineNumber is the parser's line counter at ByteOffset. It is persisted
+	// so line-derived local IDs stay stable when capture resumes.
+	LineNumber int
 }
 
 // CommitInput atomically persists runs, events, causes, and the file offset derived from those bytes.
@@ -23,6 +26,9 @@ type CommitInput struct {
 	Runs   []RunInput
 	Events []EventInput
 	File   FileState
+	// UntrackedDeaths counts deaths of untracked party members per
+	// client_run_id. Only the count is stored, never who died.
+	UntrackedDeaths map[string]int
 }
 
 // Commit persists runs, events, causes, and the file offset in a single transaction.
@@ -58,7 +64,7 @@ func (db *DB) BeginTx(ctx context.Context) (*sql.Tx, error) {
 // GetFileState returns the latest committed file state for path and identity.
 func (db *DB) GetFileState(ctx context.Context, path, fileIdentity string) (*FileState, error) {
 	row := db.sql.QueryRowContext(ctx, `
-		SELECT path, file_identity, generation, byte_offset, partial_line, parser_state_json
+		SELECT path, file_identity, generation, byte_offset, partial_line, parser_state_json, line_number
 		FROM files
 		WHERE path = ? AND file_identity = ?
 		ORDER BY generation DESC
@@ -73,6 +79,7 @@ func (db *DB) GetFileState(ctx context.Context, path, fileIdentity string) (*Fil
 		&state.ByteOffset,
 		&state.PartialLine,
 		&state.ParserStateJSON,
+		&state.LineNumber,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -122,6 +129,19 @@ func commitTx(ctx context.Context, tx *sql.Tx, input CommitInput) error {
 		}
 	}
 
+	for clientRunID, n := range input.UntrackedDeaths {
+		if n <= 0 {
+			continue
+		}
+		runID, ok := runIDs[clientRunID]
+		if !ok {
+			return fmt.Errorf("commit untracked deaths: unknown run %q", clientRunID)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE runs SET untracked_deaths = untracked_deaths + ? WHERE id = ?`, n, runID); err != nil {
+			return fmt.Errorf("count untracked deaths: %w", err)
+		}
+	}
+
 	if err := upsertFileStateTx(ctx, tx, input.File); err != nil {
 		return err
 	}
@@ -135,13 +155,14 @@ func upsertFileStateTx(ctx context.Context, tx *sql.Tx, state FileState) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO files(
-			path, file_identity, generation, byte_offset, partial_line, parser_state_json, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?)
+			path, file_identity, generation, byte_offset, partial_line, parser_state_json, updated_at, line_number
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path, file_identity, generation) DO UPDATE SET
 			byte_offset = excluded.byte_offset,
 			partial_line = excluded.partial_line,
 			parser_state_json = excluded.parser_state_json,
-			updated_at = excluded.updated_at
+			updated_at = excluded.updated_at,
+			line_number = excluded.line_number
 	`,
 		state.Path,
 		state.FileIdentity,
@@ -150,6 +171,7 @@ func upsertFileStateTx(ctx context.Context, tx *sql.Tx, state FileState) error {
 		state.PartialLine,
 		state.ParserStateJSON,
 		now,
+		state.LineNumber,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert file state: %w", err)

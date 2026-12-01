@@ -8,7 +8,7 @@ import (
 )
 
 // currentSchemaVersion is the newest local schema this build understands.
-const currentSchemaVersion = 2
+const currentSchemaVersion = 3
 
 // migration upgrades the schema from version-1 to version inside one transaction.
 type migration struct {
@@ -19,6 +19,30 @@ type migration struct {
 var migrations = []migration{
 	{version: 1, apply: execStatements(v1Statements)},
 	{version: 2, apply: migrateV2UploadOutbox},
+	{version: 3, apply: execStatements(v3Statements)},
+}
+
+// v3Statements add Phase 5 local review:
+//   - review_actions is the audit log of every operator transition (requeue,
+//     ignore, restore). Rows are only ever inserted.
+//   - files.line_number persists the parser line counter, so held-event IDs
+//     derived from the line position stay stable when capture resumes.
+//   - runs.untracked_deaths counts deaths of untracked party members per run
+//     without storing who died (no GUIDs, names, or realms).
+var v3Statements = []string{
+	`ALTER TABLE files ADD COLUMN line_number INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE runs ADD COLUMN untracked_deaths INTEGER NOT NULL DEFAULT 0`,
+	`CREATE TABLE review_actions (
+		id INTEGER PRIMARY KEY,
+		event_id INTEGER NOT NULL REFERENCES events(id),
+		client_event_id TEXT NOT NULL,
+		action TEXT NOT NULL CHECK (action IN ('requeue', 'ignore', 'restore')),
+		from_state TEXT NOT NULL,
+		to_state TEXT NOT NULL,
+		reason TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL
+	)`,
+	`CREATE INDEX review_actions_event ON review_actions(event_id, id)`,
 }
 
 // v1Statements is the Phase 2 capture schema. Statements are idempotent so a

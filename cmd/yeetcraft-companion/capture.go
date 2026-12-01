@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,13 +42,14 @@ type captureOptions struct {
 }
 
 type captureService struct {
-	cfg              config.Config
-	db               *storage.DB
-	tracker          *detection.Tracker
-	session          *session.Manager
-	watcher          *logwatcher.Watcher
-	persistedDeaths  int
-	lastPersistedRun string
+	cfg                config.Config
+	db                 *storage.DB
+	tracker            *detection.Tracker
+	session            *session.Manager
+	watcher            *logwatcher.Watcher
+	persistedDeaths    int
+	persistedUntracked int
+	lastPersistedRun   string
 }
 
 func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int {
@@ -230,8 +234,10 @@ func (s *captureService) persistSupersededRuns(ctx context.Context) error {
 func (s *captureService) persistPoll(ctx context.Context, result logwatcher.PollResult) error {
 	deaths := s.tracker.Deaths()
 	newDeaths := deaths[s.persistedDeaths:]
+	untracked := s.tracker.UntrackedDeaths()
+	newUntracked := untracked[s.persistedUntracked:]
 
-	if result.Summary.BytesConsumed == 0 && result.Summary.LinesComplete == 0 && len(newDeaths) == 0 {
+	if result.Summary.BytesConsumed == 0 && result.Summary.LinesComplete == 0 && len(newDeaths) == 0 && len(newUntracked) == 0 {
 		return nil
 	}
 
@@ -240,13 +246,15 @@ func (s *captureService) persistPoll(ctx context.Context, result logwatcher.Poll
 		return err
 	}
 
+	fileKey := s.watcher.Identity().StorageKey()
 	fileState := storage.FileState{
 		Path:            s.watcher.Path,
-		FileIdentity:    s.watcher.Identity().StorageKey(),
+		FileIdentity:    fileKey,
 		Generation:      result.Committed.Generation,
 		ByteOffset:      result.Committed.ByteOffset,
 		PartialLine:     result.Committed.PartialLine,
 		ParserStateJSON: parserStateJSON,
+		LineNumber:      result.Committed.LineNumber,
 	}
 
 	runsByID := make(map[string]storage.RunInput)
@@ -264,17 +272,39 @@ func (s *captureService) persistPoll(ctx context.Context, result logwatcher.Poll
 
 	events := make([]storage.EventInput, 0, len(newDeaths))
 	for _, death := range newDeaths {
-		runID, err := death.PersistClientRunID()
-		if err != nil {
-			return fmt.Errorf("persist death events without active run")
-		}
-		eventInput, err := deathToEventInput(death)
+		eventInput, err := deathToEventInput(death, fileKey, result.Committed.Generation)
 		if err != nil {
 			return err
 		}
+		runID, err := death.PersistClientRunID()
+		if err != nil {
+			// No run was active (or its start could not be resolved). The
+			// death is still persisted, held under the local placeholder run,
+			// so it shows up in review instead of wedging capture.
+			runID = storage.UnboundRunID
+			addRun(storage.UnboundRunInput())
+		} else {
+			addRun(runInputFromDeath(death, runID))
+		}
 		eventInput.ClientRunID = runID
-		addRun(runInputFromDeath(death, runID))
 		events = append(events, eventInput)
+	}
+
+	var untrackedCounts map[string]int
+	for _, death := range newUntracked {
+		runID, err := session.ClientRunID(session.RunIDParams{
+			ChallengeModeStartInstant: death.Run.StartInstant,
+			ChallengeMapID:            int(death.Run.MapID),
+			KeystoneLevel:             int(death.Run.KeystoneLevel),
+		})
+		if err != nil {
+			continue // the tracker only records untracked deaths in hashable runs
+		}
+		if untrackedCounts == nil {
+			untrackedCounts = map[string]int{}
+		}
+		untrackedCounts[runID]++
+		addRun(runInputFromContext(death.Run, runID))
 	}
 
 	if current := s.session.Current(); current != nil && current.ClientRunID != "" {
@@ -284,37 +314,66 @@ func (s *captureService) persistPoll(ctx context.Context, result logwatcher.Poll
 			ChallengeMapID:            current.ChallengeMapID,
 			KeystoneLevel:             current.KeystoneLevel,
 			Status:                    storage.RunStatusActive,
+			MetadataJSON:              runMetadataJSON(current.DungeonName),
 			StartedAt:                 current.StartedAt,
 		})
 		s.lastPersistedRun = current.ClientRunID
-	} else if len(events) > 0 && len(runs) == 0 {
-		return fmt.Errorf("persist death events without active run")
 	}
 
 	if err := s.db.Commit(ctx, storage.CommitInput{
-		Runs:   runs,
-		Events: events,
-		File:   fileState,
+		Runs:            runs,
+		Events:          events,
+		File:            fileState,
+		UntrackedDeaths: untrackedCounts,
 	}); err != nil {
 		return err
 	}
 	s.persistedDeaths = len(deaths)
+	s.persistedUntracked = len(untracked)
 	return nil
 }
 
 func runInputFromDeath(death detection.DeathCandidate, clientRunID string) storage.RunInput {
-	startedAt, err := time.Parse("2006-01-02T15:04:05.000000000Z", death.Run.StartInstant)
+	return runInputFromContext(death.Run, clientRunID)
+}
+
+func runInputFromContext(run detection.RunContext, clientRunID string) storage.RunInput {
+	startedAt, err := time.Parse("2006-01-02T15:04:05.000000000Z", run.StartInstant)
 	if err != nil {
 		startedAt = time.Now().UTC()
 	}
 	return storage.RunInput{
 		ClientRunID:               clientRunID,
-		ChallengeModeStartInstant: death.Run.StartInstant,
-		ChallengeMapID:            death.Run.MapID,
-		KeystoneLevel:             death.Run.KeystoneLevel,
+		ChallengeModeStartInstant: run.StartInstant,
+		ChallengeMapID:            run.MapID,
+		KeystoneLevel:             run.KeystoneLevel,
 		Status:                    storage.RunStatusActive,
+		MetadataJSON:              runMetadataJSON(run.DungeonName),
 		StartedAt:                 startedAt,
 	}
+}
+
+// runMetadataJSON stores the dungeon name from CHALLENGE_MODE_START as local
+// display context. It is game data, not player data, and is never uploaded
+// (the wire carries challengeMapId only).
+func runMetadataJSON(dungeonName string) string {
+	if dungeonName == "" {
+		return "{}"
+	}
+	b, err := json.Marshal(map[string]string{"dungeonName": dungeonName})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// heldEventID is the local ID for a death that cannot get a contract ID. It
+// hashes the log position (file identity, generation, line) and the victim,
+// so it is stable when capture resumes (line numbers are persisted) and does
+// not collide across files, truncations, or restarts.
+func heldEventID(fileKey string, generation int64, lineNumber int, victimGUID string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("held-v1\x00%s\x00%d\x00%d\x00%s", fileKey, generation, lineNumber, victimGUID)))
+	return "local:held:" + hex.EncodeToString(sum[:])
 }
 
 func (s *captureService) persistRunClosure(ctx context.Context, snapshot *session.RunSnapshot, status string) error {
@@ -338,7 +397,7 @@ func (s *captureService) sessionNow(snapshot *session.RunSnapshot) time.Time {
 	return time.Now().UTC()
 }
 
-func deathToEventInput(death detection.DeathCandidate) (storage.EventInput, error) {
+func deathToEventInput(death detection.DeathCandidate, fileKey string, generation int64) (storage.EventInput, error) {
 	holdReason := string(death.HoldReason)
 	if death.DeathInstantHold != "" {
 		if holdReason != "" {
@@ -347,7 +406,7 @@ func deathToEventInput(death detection.DeathCandidate) (storage.EventInput, erro
 		holdReason += string(death.DeathInstantHold)
 	}
 
-	clientEventID := fmt.Sprintf("local:held:%d:%s", death.LineNumber, death.VictimGUID)
+	clientEventID := heldEventID(fileKey, generation, death.LineNumber, death.VictimGUID)
 	reviewStatus := storage.ReviewStatusHeld
 	if death.CanComputeIDs() {
 		id, err := death.ClientEventID()
@@ -382,10 +441,25 @@ func deathToEventInput(death detection.DeathCandidate) (storage.EventInput, erro
 		HoldReason:    holdReason,
 		ReviewStatus:  reviewStatus,
 		Confidence:    string(confidenceForDeath(death)),
+		PayloadJSON:   eventPayloadJSON(death),
 		EncounterID:   death.Encounter.EncounterID,
 		HasEncounter:  death.Encounter.Active && death.Encounter.EncounterID > 0,
 		Causes:        causes,
 	}, nil
+}
+
+// eventPayloadJSON keeps the raw envelope timestamp as local review context,
+// so a held death without a resolvable instant still shows when it happened.
+// It is not a log line and is never uploaded.
+func eventPayloadJSON(death detection.DeathCandidate) string {
+	if death.Timestamp == "" {
+		return "{}"
+	}
+	b, err := json.Marshal(map[string]string{"logTimestamp": death.Timestamp})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }
 
 func confidenceForDeath(death detection.DeathCandidate) detection.Confidence {
@@ -450,6 +524,7 @@ func loadCommittedOffset(ctx context.Context, db *storage.DB, path string, ident
 		Generation:  state.Generation,
 		ByteOffset:  state.ByteOffset,
 		PartialLine: state.PartialLine,
+		LineNumber:  state.LineNumber,
 		ParserState: parserState,
 	}, nil
 }

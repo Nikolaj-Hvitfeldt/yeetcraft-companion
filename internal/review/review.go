@@ -1,0 +1,243 @@
+package review
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/storage"
+)
+
+// Confidence is the local, event-level cause confidence (§6.6).
+type Confidence string
+
+const (
+	ConfidenceHigh   Confidence = "high"
+	ConfidenceMedium Confidence = "medium"
+	ConfidenceLow    Confidence = "low"
+)
+
+// Assessment is the local review hint for one event. It is shown in review
+// and status output only and is never uploaded.
+type Assessment struct {
+	Confidence       Confidence
+	ConfidenceReason string
+	// PossibleYeet is a conservative suggestion for the person who classifies
+	// on the website; it is not a classification.
+	PossibleYeet bool
+	YeetReason   string
+}
+
+const sourceEnvironmental = "environmental"
+
+// Assess derives the local cause confidence and possible_yeet hint from the
+// persisted evidence. It reads causes ranked by detection (rank 1 is the last
+// damage before death) and never changes them.
+//
+// Confidence (§6.6):
+//   - low: held context (no run or unresolved instant), no damage seen before
+//     death, the last damage was environmental (fall, lava, drowning, …), or
+//     the last hit carried no amount.
+//   - high: the last hit was a non-environmental hit with overkill.
+//   - medium: the last hit was non-environmental without overkill, so several
+//     recent hits or a delayed effect are plausible.
+//
+// possible_yeet (conservative): the last damage was environmental and no
+// non-environmental cause in the ranked evidence shows overkill. A death with
+// no visible damage at all is low confidence but not a possible yeet: void and
+// knockback evidence is unverified (docs/COMBAT_LOG_CAPABILITIES.md).
+func Assess(item storage.ReviewItem) Assessment {
+	var a Assessment
+	switch {
+	case len(item.Causes) == 0:
+		a.Confidence, a.ConfidenceReason = ConfidenceLow, "no damage seen before death"
+	case item.Causes[0].SourceType == sourceEnvironmental:
+		a.Confidence, a.ConfidenceReason = ConfidenceLow, "last damage was environmental ("+envLabel(item.Causes[0])+")"
+	case item.Causes[0].Overkill > 0:
+		a.Confidence, a.ConfidenceReason = ConfidenceHigh, "lethal hit with overkill immediately before death"
+	case item.Causes[0].Amount > 0:
+		a.Confidence, a.ConfidenceReason = ConfidenceMedium, "last hit had no overkill; several recent hits or a delayed effect are plausible"
+	default:
+		a.Confidence, a.ConfidenceReason = ConfidenceLow, "last hit carried no damage amount"
+	}
+	if isHeldContext(item) && a.Confidence != ConfidenceLow {
+		a.Confidence = ConfidenceLow
+		a.ConfidenceReason = "incomplete context (" + item.HoldReason + "); " + a.ConfidenceReason
+	}
+
+	if len(item.Causes) > 0 && item.Causes[0].SourceType == sourceEnvironmental {
+		lethalElsewhere := false
+		for _, c := range item.Causes {
+			if c.SourceType != sourceEnvironmental && c.Overkill > 0 {
+				lethalElsewhere = true
+				break
+			}
+		}
+		if !lethalElsewhere {
+			a.PossibleYeet = true
+			a.YeetReason = "last damage was environmental (" + envLabel(item.Causes[0]) + ") with no lethal creature or spell hit"
+		}
+	}
+	return a
+}
+
+func isHeldContext(item storage.ReviewItem) bool {
+	return item.HoldReason != "" || item.Run.Unbound
+}
+
+func envLabel(c storage.CauseRecord) string {
+	if c.EnvironmentalType == "" {
+		return "unknown type"
+	}
+	return c.EnvironmentalType
+}
+
+// Reason explains a disposition code to a person.
+type Reason struct {
+	Code    string
+	Summary string
+	Next    string
+}
+
+// Explain returns the human explanation for a review reason code. Hold
+// reasons may be ";"-joined; each part is explained.
+func Explain(item storage.ReviewItem) Reason {
+	code := item.Code
+	if strings.Contains(code, ";") {
+		parts := strings.Split(code, ";")
+		var summaries, nexts []string
+		for _, p := range parts {
+			r := explainCode(p, item.Disposition)
+			summaries = append(summaries, r.Summary)
+			nexts = append(nexts, r.Next)
+		}
+		return Reason{Code: code, Summary: strings.Join(summaries, "; "), Next: dedupeJoin(nexts)}
+	}
+	return explainCode(code, item.Disposition)
+}
+
+func explainCode(code, disposition string) Reason {
+	r := Reason{Code: code}
+	switch code {
+	case "run_context_incomplete":
+		r.Summary = "died outside an active Mythic+ run (no CHALLENGE_MODE_START seen, or after the run ended)"
+		r.Next = "ignore it if this was not a Mythic+ death; it has no run context and cannot be uploaded"
+	case "missing_log_timezone":
+		r.Summary = "the log timestamp has no timezone and WOW_LOG_TIMEZONE was not set"
+		r.Next = "set WOW_LOG_TIMEZONE and recapture the log into a fresh database, or ignore it"
+	case "dst_ambiguous":
+		r.Summary = "the local log time falls in a daylight-saving change and is ambiguous"
+		r.Next = "cannot be resolved automatically; ignore it, or record the death on the website by hand"
+	case "invalid_instant":
+		r.Summary = "the log timestamp could not be parsed"
+		r.Next = "ignore it, or record the death on the website by hand"
+	case storage.LocalCodeEncounterUnknown:
+		r.Summary = "captured before encounter context was stored; uploading would guess an immutable field"
+		r.Next = "recapture the log into a fresh database to upload it, or ignore it"
+	case "unknown_character":
+		r.Summary = "the server has no Yeetcraft character for this GUID"
+		r.Next = "map the character on the website, then requeue"
+	case "unmapped_challenge_map":
+		r.Summary = "the server has no dungeon for this challenge map ID"
+		r.Next = "map the dungeon on the website, then requeue"
+	case "season_needs_review":
+		r.Summary = "the server could not resolve the season from the run start"
+		r.Next = "fix the season dates on the website, then requeue"
+	case "batch_conflict":
+		r.Summary = "the server already stored this batch ID with a different body (HTTP 409)"
+		r.Next = "requeue to send it in a new batch"
+	case "event_id_conflict":
+		r.Summary = "the server already has this event ID with different immutable fields (HTTP 409)"
+		r.Next = "check the event on the website; requeue sends it again, ignore keeps it local"
+	case storage.LocalCodeNotQueued:
+		r.Summary = "pending event without an outbox row (should not happen)"
+		r.Next = "report this; the event is kept locally"
+	default:
+		switch {
+		case strings.HasPrefix(code, "local_"):
+			r.Summary = "failed local contract validation before upload (" + strings.TrimPrefix(code, "local_") + ")"
+			r.Next = "requeue after updating the companion; it stays visible here if it fails again"
+		case disposition == storage.DispositionFailed:
+			r.Summary = "the server rejected this event or batch (" + orUnknown(code) + ")"
+			r.Next = "requeue after the cause is fixed; it stays visible here if it fails again"
+		case disposition == storage.DispositionNeedsReview:
+			r.Summary = "the server holds this event for review (" + orUnknown(code) + ")"
+			r.Next = "fix the mapping on the website, then requeue, or ignore it locally"
+		default:
+			r.Summary = orUnknown(code)
+		}
+	}
+	return r
+}
+
+func orUnknown(code string) string {
+	if code == "" {
+		return "no code recorded"
+	}
+	return code
+}
+
+func dedupeJoin(parts []string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range parts {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return strings.Join(out, "; ")
+}
+
+// Summary is the review section of status.
+type Summary struct {
+	// NeedsReview counts items waiting for a person, by disposition.
+	NeedsReview   map[string]int
+	Ignored       int
+	LowConfidence int
+	PossibleYeet  int
+}
+
+// TotalNeedsReview is the number of items waiting for a person.
+func (s Summary) TotalNeedsReview() int {
+	n := 0
+	for _, v := range s.NeedsReview {
+		n += v
+	}
+	return n
+}
+
+// Summarize counts items needing review and local hints. Hints are counted
+// over every event that is not ignored, including uploaded ones: the website
+// may still want to reclassify them.
+func Summarize(items []storage.ReviewItem) Summary {
+	s := Summary{NeedsReview: map[string]int{}}
+	for _, it := range items {
+		if it.NeedsAttention() {
+			s.NeedsReview[it.Disposition]++
+		}
+		if it.Disposition == storage.DispositionIgnored {
+			s.Ignored++
+			continue
+		}
+		a := Assess(it)
+		if a.Confidence == ConfidenceLow {
+			s.LowConfidence++
+		}
+		if a.PossibleYeet {
+			s.PossibleYeet++
+		}
+	}
+	return s
+}
+
+// FormatBreakdown renders "held 1, needs_review 2" in a stable order.
+func (s Summary) FormatBreakdown() string {
+	var parts []string
+	for _, d := range storage.AttentionDispositions {
+		if n := s.NeedsReview[d]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", d, n))
+		}
+	}
+	return strings.Join(parts, ", ")
+}

@@ -198,3 +198,30 @@ func TestHeldDeathNeverProducesIDs(t *testing.T) {
 		t.Fatalf("ClientEventID error = %v, want ErrIDsUnavailable", err)
 	}
 }
+
+func TestTrackerCountsUntrackedDeathsOnlyDuringRuns(t *testing.T) {
+	lines := []string{
+		"COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.0.0,PROJECT_ID,1",
+		"1/15/2026 20:03:00.0000 UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Player-9999-00000005,\"UntrackedEcho-SyntheticRealm\",0x512,0x0,0,0",
+		"1/15/2026 20:04:00.0000 CHALLENGE_MODE_START,\"Synthetic Dungeon\",501,100,12,[1]",
+		"1/15/2026 20:04:07.0000 UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Player-9999-00000005,\"UntrackedEcho-SyntheticRealm\",0x512,0x0,0,0",
+		"1/15/2026 20:04:08.0000 UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Creature-0-9999-9999-99999-900001-0000000001,\"Synthetic Caster\",0xa48,0x0,0,0",
+	}
+	tracker, err := NewTracker([]string{"Player-9999-00000001"}, testLogTimezone(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &parser.ParserState{}
+	for i, line := range lines {
+		if err := tracker.Observe(parser.ParseLine(i+1, line, state)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(tracker.Deaths()) != 0 {
+		t.Fatalf("untracked death became a candidate")
+	}
+	untracked := tracker.UntrackedDeaths()
+	if len(untracked) != 1 || untracked[0].LineNumber != 4 || untracked[0].Run.MapID != 501 || untracked[0].Run.StartInstant == "" {
+		t.Fatalf("untracked = %+v, want one death in the run (creatures and out-of-run deaths not counted)", untracked)
+	}
+}

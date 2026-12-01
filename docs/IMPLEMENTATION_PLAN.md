@@ -3,7 +3,7 @@
 | Field | Value |
 | ----- | ----- |
 | **Status** | Active |
-| **Current milestone** | Phase 4 — companion upload queue implemented and mock-tested; real end-to-end waits on Yeetcraft Phase 3 ingest |
+| **Current milestone** | Phase 5 — companion local review implemented ([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md)); website classification is Yeetcraft work. Phase 4 upload queue verified locally against Yeetcraft PR #8 |
 | **Canonical repository** | [yeetcraft-companion](https://github.com/Nikolaj-Hvitfeldt/yeetcraft-companion) |
 | **Related repository** | [yeetcraft](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft) (website, backend, PostgreSQL, API, canonical companion contract) |
 | **Last updated** | 2026-12-01 |
@@ -92,6 +92,28 @@ evidence: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
   Yeetcraft season IDs yet).
 - **CI reads the canonical contract** through a read-only sparse checkout of
   Yeetcraft `dev`, verified against the recorded checksums.
+
+### 2026-12-01 — Phase 5 local review (companion side)
+
+Made while the owner was unavailable; recorded here for review. Details,
+path audit, and tests: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md).
+
+- **The website stays the only classification authority.** The companion
+  still uploads every death without `category`; event-level cause confidence
+  and a conservative `possible_yeet` hint are local review output only
+  (`internal/review`), and a test proves the upload bytes are unchanged.
+- **Every operator action is audited** in `review_actions` (schema v3) in the
+  same transaction as the transition. Transitions follow §7.1 strictly (no
+  `failed → ignored`); held events have a local `held ⇄ ignored` pair. Ignore
+  needs a reason and never deletes.
+- **Three silent-loss bugs fixed:** a death before any run wedged capture; held
+  IDs collided after a restart (line counter not persisted) and were dropped;
+  two held deaths of one character with an unresolved instant violated a
+  UNIQUE key. Deaths with no run are held under a local placeholder run
+  (`local:unbound`), held IDs hash the log position, held ordinals are negative.
+- **Untracked party deaths are counted per run, not stored**, so a mistyped
+  tracked GUID or a new alt is visible in `status` without keeping identities.
+- **`status` counts review separately** from capture health and sync health.
 
 ---
 
@@ -479,6 +501,9 @@ Phase 2 implements `files`, `runs`, `events`, `event_causes`, `settings`, and
 `events.encounter_known`, the `uploads` outbox, and `upload_batches`
 (persisted `batchId` and exact body per batch). Local capture never depends on
 upload state. Details: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
+**Phase 5 (schema v3)** adds `review_actions` (audited operator transitions),
+`files.line_number`, and `runs.untracked_deaths`
+([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md)).
 
 The parser and uploader communicate through persisted state, not only in-memory channels. A crash after event creation but before upload therefore loses nothing. A crash after server acceptance but before local acknowledgement produces a duplicate request that the server safely acknowledges.
 
@@ -558,7 +583,10 @@ Implemented in Phase 4. `uploading` carries a lease (`lease_expires_at`); an
 expired lease returns the batch to `pending` for the same `batchId`. 401/403
 pause the whole uploader rather than individual rows. `needs_review` also
 covers 409 conflicts and locally held legacy events (`local_encounter_unknown`).
-Only operator commands set `ignored`.
+Only operator commands set `ignored`. Since Phase 5 every operator transition
+(`requeue`, `ignore` with a required reason, `restore`) writes a
+`review_actions` audit row in the same transaction; events without a
+canonical ID stay outside this table as locally `held` (`held ⇄ ignored`).
 
 ### 7.2 Render cold-start strategy
 
@@ -606,7 +634,7 @@ a key fails closed at startup.
 | **Phase 2** — Headless companion foundation | Reliable tailing, offsets, parser, SQLite | **Companion** | Restart/truncation/rotation tests pass; events persist exactly once |
 | **Phase 3** — Backend event model and ingest | Additive schema and transactional idempotent ingest | **Yeetcraft** | Duplicate batches do not change totals; rollback preserves consistency |
 | **Phase 4** — End-to-end upload queue | Local events to backend with retries | **Companion** (+ Yeetcraft deploy) | Offline/cold-start/restart scenarios deliver once without data loss (**companion side implemented and mock-tested 2026-12-01**; real E2E pending Phase 3) |
-| **Phase 5** — Classification and review | Confidence, mappings, correction transitions | **Both** | Death→yeet changes preserve total; ambiguous events cannot silently disappear |
+| **Phase 5** — Classification and review | Confidence, mappings, correction transitions | **Both** | Death→yeet changes preserve total; ambiguous events cannot silently disappear (**companion local review implemented 2026-12-01**, [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md); website classification is Yeetcraft work) |
 | **Phase 6** — Minimal Wails desktop app | Package the proven core for Windows use | **Companion** | Clean-machine test succeeds without developer tooling |
 | **Phase 7** — Website enrichment | Event details without destabilizing leaderboards | **Yeetcraft** | Current routes remain stable; new screens handle empty/error/loading states |
 | **Phase 8** — Optional addon discovery | Evaluate addon only for proven gaps | **Companion** (+ optional addon repo) | Clear benefit exceeds installation/maintenance cost |
@@ -868,6 +896,14 @@ Remaining: the deployed Render backend with production mappings and a
 measured cold start.
 
 ### 8.7 Phases 5–8
+
+**Phase 5 companion side: implemented on
+`claude/phase-5-companion-review-df6181`.** Local review commands, audited
+transitions (schema v3), local cause confidence and `possible_yeet` hints, the
+`status` review section, and a path audit proving no captured death silently
+disappears: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md). The website
+classification and correction flow (death → yeet preserving totals) is
+Yeetcraft work.
 
 See phase table above. Each phase requires its deliverables complete and exit criteria met before the next phase begins. Phase 8 (addon) remains **optional** and must not block MVP delivery.
 

@@ -8,9 +8,13 @@ import (
 	"time"
 )
 
+// events.review_status values. pending events have a contract ID and an
+// outbox row; held events have no canonical ID and never upload. ignored is a
+// held event an operator excluded locally (an audited, reversible action).
 const (
 	ReviewStatusPending = "pending"
 	ReviewStatusHeld    = "held"
+	ReviewStatusIgnored = "ignored"
 )
 
 // CauseInput is privacy-safe ranked cause evidence for persistence.
@@ -158,6 +162,28 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, runID int64, input EventInpu
 	var encounterID sql.NullInt64
 	if input.HasEncounter {
 		encounterID = sql.NullInt64{Int64: input.EncounterID, Valid: true}
+	}
+
+	if input.ReviewStatus == ReviewStatusHeld {
+		// Held events have no contract ordinal: two held deaths of the same
+		// character can share a run and an (often empty) death instant. A
+		// negative local disambiguator keeps UNIQUE(run, character, instant,
+		// ordinal) from rejecting the second one and wedging capture. It never
+		// collides with contract ordinals (>= 0) and is never uploaded.
+		var existing int64
+		err := tx.QueryRowContext(ctx, `SELECT id FROM events WHERE client_event_id = ?`, input.ClientEventID).Scan(&existing)
+		if err == nil {
+			return existing, false, nil
+		}
+		if err != sql.ErrNoRows {
+			return 0, false, fmt.Errorf("check held event: %w", err)
+		}
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(MIN(ordinal), 0) - 1 FROM events
+			WHERE run_id = ? AND character_guid = ? AND death_instant = ? AND ordinal < 0
+		`, runID, input.CharacterGUID, input.DeathInstant).Scan(&input.Ordinal); err != nil {
+			return 0, false, fmt.Errorf("assign held ordinal: %w", err)
+		}
 	}
 
 	result, err := tx.ExecContext(ctx, `

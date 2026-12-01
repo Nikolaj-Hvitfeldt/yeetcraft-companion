@@ -20,10 +20,10 @@ These are **separate products**:
 ## Current status
 
 **Phase 0 was accepted for MVP progression on 2026-09-18. Phase 1 contract
-review merged. Phase 2 headless capture is merged to `dev`. Phase 4 (upload
-queue) is implemented on `claude/phase-4-uploader-805a01` and tested against a
-mock of the v1 contract; real end-to-end waits on the Yeetcraft Phase 3 ingest
-endpoint.** The repository contains a bounded streaming V22 parser, source-backed
+review merged. Phase 2 headless capture and Phase 4 (upload queue) are merged
+to `dev`; the uploader was verified end to end against the Yeetcraft Phase 3
+backend locally. Phase 5 companion local review is implemented on
+`claude/phase-5-companion-review-df6181`.** The repository contains a bounded streaming V22 parser, source-backed
 typed parsing for selected damage and metadata events, fail-closed tracked-character
 configuration, death detection with contract ID recipes, local SQLite persistence,
 combat-log tailing with restart/truncation/rotation handling, the headless
@@ -50,10 +50,17 @@ not an MVP gate.
 - SQLite upload outbox with retryable, idempotent batches (`internal/uploader`)
 - `status`, `retry`, `requeue`, `ignore`, `restore` commands
 
+**Implemented (Phase 5 companion side, see [docs/PHASE_5_LOCAL_REVIEW.md](docs/PHASE_5_LOCAL_REVIEW.md)):**
+
+- `review` commands: list, show (ranked causes, confidence, history), requeue,
+  ignore with a reason, restore; every action audited in SQLite
+- Local cause confidence and a conservative `possible_yeet` hint (`internal/review`);
+  display only, never uploaded
+- `status` counts items needing review apart from capture and sync health
+
 **Not implemented yet:**
 
-- Real end-to-end upload against the Yeetcraft Phase 3 ingest endpoint
-- Review UI (`internal/review`, Phase 5)
+- Run against the deployed (Render) Yeetcraft backend
 - Wails desktop shell (Phase 6)
 - WoW addon integration (deferred)
 
@@ -103,6 +110,7 @@ export COMPANION_API_KEY=<companion key>
 ./bin/yeetcraft-companion status    # capture health and sync health
 ./bin/yeetcraft-companion retry     # retry now (keeps attempt history)
 ./bin/yeetcraft-companion requeue --state needs_review   # after a server-side mapping fix
+./bin/yeetcraft-companion review     # items needing review; review show <id>, review ignore <id> --reason ...
 ```
 
 ## Test and lint

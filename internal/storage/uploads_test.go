@@ -137,25 +137,25 @@ func TestManualTransitions(t *testing.T) {
 	now := time.Now().UTC()
 
 	// Only needs_review can be ignored; pending cannot.
-	if err := db.IgnoreUpload(ctx, now, id); !errors.Is(err, ErrUploadTransition) {
+	if err := db.IgnoreUpload(ctx, now, id, "test"); !errors.Is(err, ErrUploadTransition) {
 		t.Fatalf("ignore pending err = %v", err)
 	}
 	if _, err := db.SQL().Exec(`UPDATE uploads SET state = 'needs_review' WHERE client_event_id = ?`, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.IgnoreUpload(ctx, now, id); err != nil {
+	if err := db.IgnoreUpload(ctx, now, id, "test"); err != nil {
 		t.Fatalf("ignore: %v", err)
 	}
 	if rec, _ := db.GetUpload(ctx, id); rec.State != UploadStateIgnored {
 		t.Fatalf("state = %s", rec.State)
 	}
-	if err := db.RestoreIgnoredUpload(ctx, now, id); err != nil {
+	if err := db.RestoreIgnoredUpload(ctx, now, id, ""); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 	if rec, _ := db.GetUpload(ctx, id); rec.State != UploadStatePending {
 		t.Fatalf("state = %s", rec.State)
 	}
-	if err := db.IgnoreUpload(ctx, now, mustClientEventID(t, "2026-02-10T18:50:00.000000000Z", 0)); !errors.Is(err, ErrUploadNotFound) {
+	if err := db.IgnoreUpload(ctx, now, mustClientEventID(t, "2026-02-10T18:50:00.000000000Z", 0), "test"); !errors.Is(err, ErrUploadNotFound) {
 		t.Fatalf("unknown id err = %v", err)
 	}
 	if _, err := db.RequeueUploads(ctx, now, UploadStateUploaded); !errors.Is(err, ErrUploadTransition) {
