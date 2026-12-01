@@ -74,3 +74,6 @@ plans/drafts/
 local-data/
 
 # Do not ignore intentional fixtures under testdata/
+
+# Read-only CI checkout of the canonical Yeetcraft contract
+/_contract/

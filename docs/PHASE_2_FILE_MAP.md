@@ -57,7 +57,7 @@ Untracked names, realms, and GUIDs must not be prepared for later upload. Cause 
 | Frozen v1 wire contract | Yeetcraft | Read [`../yeetcraft/contracts/companion/v1/CONTRACT.md`](../../yeetcraft/contracts/companion/v1/CONTRACT.md). Do not fork it. |
 | Nullable unique `characters.guid` | Yeetcraft character slice | **End-to-end ingest** blocker. Phase 2 persists local GUIDs and IDs without calling the server. |
 | `dungeons.challenge_map_id`, `seasons.starts_at`/`ends_at` | Yeetcraft Phase 3 schema | Server resolution. Companion still sends challenge map ID and optional season hint. |
-| HTTP uploader | **Phase 4** (`internal/uploader`) | Not Phase 2 — stub only |
+| HTTP uploader | **Phase 4** (`internal/uploader`) | Not Phase 2. Implemented in Phase 4: [`PHASE_4_UPLOAD_QUEUE.md`](./PHASE_4_UPLOAD_QUEUE.md) |
 | Review UI | **Phase 5** (`internal/review`) | Not Phase 2 — stub only. Local hold-for-review **state** lives in `internal/storage` / `internal/session`. |
 | Wails / addon | Phase 6 / 8 | Not Phase 2. Phase 2 is **CLI-first / headless**. |
 
@@ -94,10 +94,10 @@ Phase 2 exit is local: restart/truncation/rotation tests pass; events persist ex
 
 | Path | Status | Phase | Role |
 | ---- | ------ | ----- | ---- |
-| `internal/uploader/doc.go` | stub — do not implement | **4** | Versioned HTTP client, `batchId`, retries |
+| `internal/uploader/*` | implemented in Phase 4 | **4** | Versioned HTTP client, `batchId`, retries — see [`PHASE_4_UPLOAD_QUEUE.md`](./PHASE_4_UPLOAD_QUEUE.md) |
 | `internal/review/doc.go` | stub — do not implement | **5** | Operator review UI/flow |
 
-`.env.example` documents tracked GUIDs, timezone, and optional paths. **Do not** implement upload against `YEETCRAFT_API_KEY` in Phase 2.
+`.env.example` documents tracked GUIDs, timezone, and optional paths. Phase 4 added `YEETCRAFT_API_BASE_URL` and `COMPANION_API_KEY` / `COMPANION_API_KEY_FILE`; the browser-style `YEETCRAFT_API_KEY` placeholder was removed.
 
 ---
 
@@ -108,7 +108,7 @@ Recorded in Phase 1 Validate. Canonical checksum strategy:
 
 Relative-link and no-schema-fork checks: [`scripts/verify-canonical-checksums.ps1`](../scripts/verify-canonical-checksums.ps1).
 
-**Deferred to Phase 2/3 CI:** `go test` materializing derived JSON; requiring a Yeetcraft checkout in companion-only CI.
+**Done in Phase 4:** `internal/contracttest` reads the canonical files from a Yeetcraft checkout (sibling or `YEETCRAFT_CONTRACT_DIR`), verifies each against the recorded checksums, and validates requests and responses with the canonical schemas. CI checks out Yeetcraft `contracts/companion/v1/` read-only and requires it.
 
 ---
 

@@ -3,10 +3,10 @@
 | Field | Value |
 | ----- | ----- |
 | **Status** | Active |
-| **Current milestone** | Phase 1 — repository integration and canonical v1 contract review |
+| **Current milestone** | Phase 4 — companion upload queue implemented and mock-tested; real end-to-end waits on Yeetcraft Phase 3 ingest |
 | **Canonical repository** | [yeetcraft-companion](https://github.com/Nikolaj-Hvitfeldt/yeetcraft-companion) |
 | **Related repository** | [yeetcraft](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft) (website, backend, PostgreSQL, API, canonical companion contract) |
-| **Last updated** | 2026-09-18 |
+| **Last updated** | 2026-12-01 |
 
 Automatic capture, local processing, and reliable upload of Mythic+ death events.
 
@@ -67,6 +67,31 @@ The safest migration is **additive**. Existing public GET routes, manual editing
 - Cause confidence and future automatic yeet logic may produce review
   suggestions, but must not override a confirmed website classification.
 - Perfect automatic yeet detection is not a Phase 0 or MVP gate.
+
+### 2026-12-01 — Phase 4 upload queue (companion side)
+
+Made while the owner was unavailable; recorded here for review. Details and
+evidence: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
+
+- **Outbox in SQLite (schema v2).** The upload row commits in the same
+  transaction as the event. The batch (random UUID `batchId` + exact body) is
+  persisted before the first send; retries resend identical bytes.
+- **Encounter is persisted.** Phase 2 did not store `encounterId`, which is
+  part of the server's immutable fingerprint. Events captured before v2 are
+  held as `needs_review` (`local_encounter_unknown`) instead of guessing.
+- **Timing (approves §7.2 values):** 90 s request timeout, 25-event batches,
+  capped exponential backoff 5 s → 15 min with equal jitter, `Retry-After`
+  honoured up to 1 h, lease = timeout + 60 s, one batch in flight.
+- **Credential:** `COMPANION_API_KEY` env var or `COMPANION_API_KEY_FILE`;
+  upload enabled only by `YEETCRAFT_API_BASE_URL`; HTTPS required except
+  loopback; redirects not followed. 401/403 pause all uploads until
+  `retry` or restart.
+- **404/405 are retried** with backoff (route not deployed yet), not
+  quarantined. 400/413/415/422 quarantine as `failed`; 409 → `needs_review`.
+- **Not sent:** `category` (server default) and `run.seasonId` (no local
+  Yeetcraft season IDs yet).
+- **CI reads the canonical contract** through a read-only sparse checkout of
+  Yeetcraft `dev`, verified against the recorded checksums.
 
 ---
 
@@ -450,9 +475,10 @@ schema_migrations(version PRIMARY KEY, applied_at)
 ```
 
 Phase 2 implements `files`, `runs`, `events`, `event_causes`, `settings`, and
-`schema_migrations`. The `uploads` table is deferred to **Phase 4** (upload
-state machine and retry bookkeeping); local capture persistence does not depend
-on it.
+`schema_migrations`. **Phase 4 (schema v2)** adds `events.encounter_id` /
+`events.encounter_known`, the `uploads` outbox, and `upload_batches`
+(persisted `batchId` and exact body per batch). Local capture never depends on
+upload state. Details: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
 
 The parser and uploader communicate through persisted state, not only in-memory channels. A crash after event creation but before upload therefore loses nothing. A crash after server acceptance but before local acknowledgement produces a duplicate request that the server safely acknowledges.
 
@@ -528,6 +554,12 @@ Run detection is a state machine, not a single regex. Phase 0 must determine whi
 | `needs_review` | Mapping or classification requires a person | `pending` or `ignored` |
 | `ignored` | Explicitly excluded | `pending` only by manual restore |
 
+Implemented in Phase 4. `uploading` carries a lease (`lease_expires_at`); an
+expired lease returns the batch to `pending` for the same `batchId`. 401/403
+pause the whole uploader rather than individual rows. `needs_review` also
+covers 409 conflicts and locally held legacy events (`local_encounter_unknown`).
+Only operator commands set `ignored`.
+
 ### 7.2 Render cold-start strategy
 
 - Treat timeout, connection reset, and 5xx as temporary.
@@ -537,11 +569,22 @@ Run detection is a state machine, not a single regex. Phase 0 must determine whi
 - Show pending count and last successful sync; never show “all synced” from in-memory state alone.
 - Do not delete accepted local events immediately; retain a bounded history for diagnostics and review.
 
+**Approved values (Phase 4, 2026-12-01):** 90 s request timeout; batches of at
+most 25 events; backoff `min(15 min, 5 s × 2^(n−1))` with equal jitter;
+`Retry-After` honoured up to 1 h; lease = timeout + 60 s. `yeetcraft-companion
+retry` is the manual retry; `yeetcraft-companion status` shows pending count and
+last successful sync from SQLite, separately from capture health.
+
 **Failure invariant:** A network failure may delay statistics, but it must **not** lose or duplicate a death. Capture, persistence, and delivery are separate stages.
 
 ### 7.3 Authentication
 
 For a four-person hobby project, a dedicated companion API key is sufficient initially. It should be separate from the browser editing token so it can be revoked independently. Store it using the Windows credential manager when the Wails shell is introduced; during the headless spike, allow an environment variable or local development config excluded from Git. Never include it in logs, crash reports, URLs, or response messages.
+
+**Phase 4:** the headless companion reads `COMPANION_API_KEY` or
+`COMPANION_API_KEY_FILE` (local file outside Git) and sends it as `X-API-Key`.
+Upload is enabled only when `YEETCRAFT_API_BASE_URL` is set; a base URL without
+a key fails closed at startup.
 
 ### 7.4 Privacy and data minimization
 
@@ -562,7 +605,7 @@ For a four-person hobby project, a dedicated companion API key is sufficient ini
 | **Phase 1** — Repository integration and contracts | Validate code paths; define v1 contracts before migrations | **Both** (separate tasks) | Contract review completed; existing API and frontend constraints confirmed |
 | **Phase 2** — Headless companion foundation | Reliable tailing, offsets, parser, SQLite | **Companion** | Restart/truncation/rotation tests pass; events persist exactly once |
 | **Phase 3** — Backend event model and ingest | Additive schema and transactional idempotent ingest | **Yeetcraft** | Duplicate batches do not change totals; rollback preserves consistency |
-| **Phase 4** — End-to-end upload queue | Local events to backend with retries | **Companion** (+ Yeetcraft deploy) | Offline/cold-start/restart scenarios deliver once without data loss |
+| **Phase 4** — End-to-end upload queue | Local events to backend with retries | **Companion** (+ Yeetcraft deploy) | Offline/cold-start/restart scenarios deliver once without data loss (**companion side implemented and mock-tested 2026-12-01**; real E2E pending Phase 3) |
 | **Phase 5** — Classification and review | Confidence, mappings, correction transitions | **Both** | Death→yeet changes preserve total; ambiguous events cannot silently disappear |
 | **Phase 6** — Minimal Wails desktop app | Package the proven core for Windows use | **Companion** | Clean-machine test succeeds without developer tooling |
 | **Phase 7** — Website enrichment | Event details without destabilizing leaderboards | **Yeetcraft** | Current routes remain stable; new screens handle empty/error/loading states |
@@ -810,7 +853,18 @@ Transaction boundary:
 
 **Acceptance criteria:** Duplicate batches do not change totals; rollback preserves consistency.
 
-### 8.6 Phases 4–8
+### 8.6 Phase 4 — End-to-end upload queue
+
+**Status: companion side implemented on `claude/phase-4-uploader-805a01`;
+tested against an `httptest` mock of the contract, with every request validated
+against the canonical schemas.** Design, test evidence, and the remaining
+real end-to-end steps: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
+
+Exit criterion still open: offline / cold-start / restart delivery proven
+against the real Yeetcraft Phase 3 handler and PostgreSQL (needs the deployed
+route, `characters.guid` mappings, and dungeon/season mappings).
+
+### 8.7 Phases 5–8
 
 See phase table above. Each phase requires its deliverables complete and exit criteria met before the next phase begins. Phase 8 (addon) remains **optional** and must not block MVP delivery.
 

@@ -4,8 +4,8 @@ Integration architecture and ownership between the [Yeetcraft](https://github.co
 
 | | |
 | --- | --- |
-| **Status** | Phase 1 Validate recorded checksums — no ingest API, SQLite, watcher, or upload client |
-| **Last updated** | 2026-09-18 |
+| **Status** | Phase 4 companion upload queue implemented and mock-tested; Yeetcraft ingest route (Phase 3) not yet live |
+| **Last updated** | 2026-12-01 |
 
 This document describes **how the two products relate**. It is **not** a
 second API contract. The approved ingest wire spec is
@@ -156,9 +156,13 @@ The frozen contract specifies a **separate versioned ingest endpoint**
 `PATCH /api/stats/batch`. That endpoint, companion auth middleware, and
 PostgreSQL event tables **do not exist yet** (Yeetcraft Phase 3).
 
-Until ingest is live:
+The companion-side uploader exists (Phase 4, [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md)) and is
+**off unless `YEETCRAFT_API_BASE_URL` is set**. Until ingest is live:
 
-- The companion performs **no server writes**.
+- With upload disabled, the companion performs **no server writes**; events wait
+  in the local outbox.
+- With upload enabled against a server without the route, requests get 404 and
+  are retried with backoff; nothing is lost or quarantined.
 - Yeetcraft continues to operate on manual aggregate edits via the existing PATCH route and PWA outbox.
 
 ---
@@ -189,7 +193,7 @@ The installed companion on a user's PC talks to a **configured API URL only**. I
 
 | Environment | Yeetcraft API (example) | Companion config |
 | ----------- | ----------------------- | ---------------- |
-| Local dev | `http://localhost:8080` | `YEETCRAFT_API_BASE_URL` in `.env` (see `.env.example`) |
+| Local dev | `http://localhost:8080` | `YEETCRAFT_API_BASE_URL` (API origin; plain http allowed only for localhost) + `COMPANION_API_KEY` |
 | Production | `https://<your-render-service>.onrender.com` (placeholder) | Same variable; user- or deployer-supplied |
 
 Placeholders only — do not commit real URLs with embedded secrets.
@@ -197,9 +201,9 @@ Placeholders only — do not commit real URLs with embedded secrets.
 | Concern | Notes |
 | ------- | ----- |
 | Production backend | Hosted on Render; **free tier may sleep**, causing cold-start latency |
-| Companion retry | Must tolerate timeouts and 5xx; exact backoff values **not approved yet** — see [IMPLEMENTATION_PLAN.md §7.2](./IMPLEMENTATION_PLAN.md#72-render-cold-start-strategy) |
-| Credentials | `YEETCRAFT_API_KEY` placeholder in `.env.example`; not used until upload is implemented |
-| Local SQLite | `COMPANION_DB_PATH` (planned); companion-only; never shared with Yeetcraft |
+| Companion retry | 90 s request timeout; capped exponential backoff 5 s → 15 min with jitter; `Retry-After` honoured — see [IMPLEMENTATION_PLAN.md §7.2](./IMPLEMENTATION_PLAN.md#72-render-cold-start-strategy) |
+| Credentials | `COMPANION_API_KEY` (or `COMPANION_API_KEY_FILE`) — the dedicated companion key, never the browser `API_KEY`; never logged |
+| Local SQLite | `COMPANION_DB_PATH` (default `./data/companion.db`); companion-only; never shared with Yeetcraft |
 
 ---
 
@@ -209,7 +213,7 @@ Placeholders only — do not commit real URLs with embedded secrets.
 
 The PWA uses a shared secret unlocked via browser `?token=` and sent as `X-API-Key` on `PATCH /api/stats/batch`. This flow is **browser UX**, not a model for desktop credential storage.
 
-### Expected direction (companion — not implemented)
+### Companion credential (Phase 4)
 
 **WP1 locked:** companion ingest uses a separate server env var
 `COMPANION_API_KEY` and dedicated middleware. It does **not** reuse browser
@@ -219,8 +223,10 @@ companion route. Headers: `X-API-Key` or `Authorization: Bearer`.
 MVP uses one shared group key (leaked key can submit for any tracked GUID;
 rotation revokes all installations). Per-installation principals are deferred.
 
-Storage mechanism (environment variable during headless dev; Windows Credential
-Manager with Wails later) remains a Phase 2/6 packaging decision. The companion
+Headless companion (Phase 4): `COMPANION_API_KEY` environment variable, or
+`COMPANION_API_KEY_FILE` naming a local file outside Git, sent as `X-API-Key`.
+401/403 pause all uploads until `yeetcraft-companion retry` or a restart.
+Windows Credential Manager with the Wails shell remains a Phase 6 decision. The companion
 must **not** assume the browser `?token=` flow transfers unchanged to a desktop
 app.
 
@@ -293,6 +299,7 @@ If a companion task requires Yeetcraft changes, stop and describe the cross-repo
 
 - [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) — phased roadmap; §5 points at the canonical ingest contract
 - [PHASE_2_FILE_MAP.md](./PHASE_2_FILE_MAP.md) — Phase 2 companion file map and acceptance evidence
+- [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md) — Phase 4 upload queue design, test evidence, and remaining end-to-end work
 - [CONTRACT_V1_DERIVED_FIXTURES.md](./CONTRACT_V1_DERIVED_FIXTURES.md) — checksum / drift strategy
 - [CHARACTER_AND_ENCOUNTER_HANDOFF.md](./CHARACTER_AND_ENCOUNTER_HANDOFF.md) — verified identity/encounter evidence and cross-repository handoff
 - [COMBAT_LOG_CAPABILITIES.md](./COMBAT_LOG_CAPABILITIES.md) — combat-log research (Phase 0)

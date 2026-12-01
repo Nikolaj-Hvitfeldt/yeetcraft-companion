@@ -15,12 +15,28 @@ later tests may use **derived** copies without forking the protocol.
 
 Do not copy `CONTRACT.md` or JSON Schema into this repo as an edited source.
 
-## Deferred to Phase 2 / Phase 3 CI
+## Phase 4: read-at-test-time, no copies
 
-- GitHub Actions that run Yeetcraft `validate-contract.ps1`.
-- `go test` that materializes derived JSON under `testdata/contract/v1/derived/`
-  and asserts SHA-256 equality with the recorded checksums.
-- Any checkout of Yeetcraft from companion CI.
+Phase 4 chose to **read** canonical files at test time instead of
+materializing derived copies, so nothing under `testdata/contract/v1/derived/`
+exists or is committed.
 
-Phase 1 only records the checksum file and the verify script for local sibling
-checkouts.
+- `internal/contracttest` finds the contract through `YEETCRAFT_CONTRACT_DIR`
+  or a sibling `Yeetcraft/` / `yeetcraft/` directory (walking up, so git
+  worktrees work), requires the canonical `CHECKSUMS.sha256` to equal the
+  recorded file, and verifies every file it reads against its recorded digest.
+- A small test-only JSON Schema validator (no new dependency) checks the exact
+  keyword subset the canonical schemas use and rejects any other keyword. A
+  self-test proves it agrees with ajv on every canonical fixture.
+- CI (`.github/workflows/go.yml`) sparse-checks out Yeetcraft
+  `contracts/companion/v1/` from `dev`, read-only, and sets
+  `YEETCRAFT_CONTRACT_REQUIRED=1` so a missing or drifted contract fails CI.
+  Without a checkout and without that variable, contract tests skip.
+- Known upstream issue: the canonical digest for
+  `examples/error/invalid-json.txt` was taken from a CRLF working tree while
+  the committed blob is LF. The verifier tolerates a line-ending-only
+  difference; content changes still fail. Fix belongs in Yeetcraft
+  (`*.txt text eol=lf`, regenerate checksums).
+
+Still deferred: running Yeetcraft `validate-contract.ps1` (ajv) from companion
+CI.
