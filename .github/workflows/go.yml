@@ -29,6 +29,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # Read-only checkout of the canonical companion v1 contract (Yeetcraft
+      # owns it). Tests verify every file against
+      # testdata/contract/v1/CANONICAL_CHECKSUMS.sha256 before using it, so
+      # upstream drift fails CI instead of silently changing expectations.
+      # The leading underscore keeps it out of `go test ./...`.
+      - name: Checkout canonical companion contract
+        uses: actions/checkout@v7
+        with:
+          repository: Nikolaj-Hvitfeldt/Yeetcraft
+          ref: dev
+          path: _contract/Yeetcraft
+          sparse-checkout: contracts/companion/v1/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
@@ -47,6 +62,9 @@ jobs:
 
       - name: Run tests
         run: go test ./...
+        env:
+          YEETCRAFT_CONTRACT_DIR: ${{ github.workspace }}/_contract/Yeetcraft/contracts/companion/v1
+          YEETCRAFT_CONTRACT_REQUIRED: "1"
 
       - name: Run go vet
         run: go vet ./...

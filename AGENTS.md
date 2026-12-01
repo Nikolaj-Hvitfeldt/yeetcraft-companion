@@ -94,6 +94,7 @@ internal/detection/        Death-candidate detection, recent-damage tracking, la
 internal/session/          Active M+ session state
 internal/storage/          Local persistence (SQLite planned)
 internal/uploader/         Yeetcraft HTTP client
+internal/contracttest/     Test-only access to the canonical contract (checksum-verified)
 internal/review/           Pre-upload review flow
 testdata/logs/             Synthetic fixtures
 docs/                      Plans and integration notes
@@ -111,15 +112,20 @@ docs/                      Plans and integration notes
 
 Follow [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md). **Phase 0
 was accepted for MVP progression on 2026-09-18. Phase 1 contract review merged.
-Phase 2 headless capture foundation is implemented on `feat/phase-2/headless-capture`
-(WP 2.1–2.7) and ready for human review / PR to companion `dev`.**
+Phase 2 headless capture is merged to `dev`. Phase 4 companion upload queue is
+implemented on `claude/phase-4-uploader-805a01` and mock-tested; real end-to-end
+waits on Yeetcraft Phase 3 ingest.**
 
 - Phase 2 delivers CLI-first headless capture (`cmd/yeetcraft-companion`), SQLite
   persistence, log watching, contract IDs, and fail-closed config. **No HTTP
   upload, review UI, or Wails.**
-- Phase 3+ remain deferred per the implementation plan. Do not start Phase 3
-  Yeetcraft ingest or Phase 4 upload in companion-only tasks unless explicitly
-  scoped.
+- Phase 4 adds the SQLite upload outbox, `internal/uploader`, and the `status` /
+  `retry` / `requeue` / `ignore` / `restore` commands
+  ([docs/PHASE_4_UPLOAD_QUEUE.md](docs/PHASE_4_UPLOAD_QUEUE.md)). Contract tests
+  read the canonical Yeetcraft files through `internal/contracttest`
+  (checksum-verified, read-only); never copy them into this repo.
+- Phase 3 (Yeetcraft ingest) is Yeetcraft-side work. Phase 5+ remain deferred
+  per the implementation plan unless explicitly scoped.
 - Wails is Phase 6. Do not treat desktop-shell timing as an open Phase 1/2 decision.
 
 ## Definition of done

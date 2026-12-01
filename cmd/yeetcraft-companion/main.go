@@ -26,12 +26,22 @@ func main() {
 }
 
 func run(args []string, stderr *os.File) int {
+	if len(args) > 0 {
+		if cmd, ok := subcommands[args[0]]; ok {
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			return cmd(ctx, args[1:], commandIO{Stdout: os.Stdout, Stderr: stderr, Lookup: os.LookupEnv, ReadFile: os.ReadFile})
+		}
+	}
+
 	flags := flag.NewFlagSet(appName, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: %s --log-file <path> [--once] [--db-path <path>] [--poll-interval <duration>]\n", appName)
+		fmt.Fprintf(stderr, "       %s status | retry [--no-send] | requeue --state failed|needs_review | ignore|restore --event <clientEventId>\n", appName)
 		fmt.Fprintln(stderr, "Headless combat-log capture. Requires YEETCRAFT_TRACKED_GUIDS.")
 		fmt.Fprintln(stderr, "Set WOW_LOG_TIMEZONE when the log uses timezone-less timestamps.")
+		fmt.Fprintln(stderr, "Upload is enabled when YEETCRAFT_API_BASE_URL is set; it needs COMPANION_API_KEY or COMPANION_API_KEY_FILE.")
 	}
 
 	logFile := flags.String("log-file", "", "combat-log file to watch")

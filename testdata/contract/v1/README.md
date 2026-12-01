@@ -1,15 +1,15 @@
 # Companion v1 derived fixtures
 
-> **Status:** Phase 1 Validate — checksum record only; not a contract fork
+> **Status:** checksum record used by Phase 4 contract tests; not a contract fork
 
 Canonical schemas and examples live only in Yeetcraft:
 
 `../yeetcraft/contracts/companion/v1/`
 
-This repository **must not** independently edit those files. Phase 2 tests may
-generate copies under `testdata/contract/v1/derived/` by reading the sibling
-checkout (developer machines) or a CI checkout of Yeetcraft. Generated copies
-are verified against [`CANONICAL_CHECKSUMS.sha256`](./CANONICAL_CHECKSUMS.sha256),
+This repository **must not** independently edit those files. Tests read them
+at test time through `internal/contracttest` from a sibling checkout
+(developer machines) or a read-only CI checkout of Yeetcraft, and verify each
+file against [`CANONICAL_CHECKSUMS.sha256`](./CANONICAL_CHECKSUMS.sha256),
 which is a recorded snapshot of Yeetcraft
 [`CHECKSUMS.sha256`](../../../../Yeetcraft/contracts/companion/v1/CHECKSUMS.sha256).
 
@@ -18,8 +18,8 @@ which is a recorded snapshot of Yeetcraft
 | Event | Action |
 | ----- | ------ |
 | Yeetcraft fixture/schema change | Re-run Yeetcraft `scripts/validate-contract.ps1 -WriteChecksums`, then copy the new `CHECKSUMS.sha256` over this file in a companion PR. Do not hand-edit hashes. |
-| Companion test needs JSON bytes | Generate derived copies in the test helper; never commit an independently edited schema tree. |
-| Sibling Yeetcraft missing (CI of companion-only) | Trust this recorded checksum file; full byte comparison against Yeetcraft is **deferred to Phase 2/3 CI** that checks out both repos or vendors the checksum. |
+| Companion test needs JSON bytes | Read it through `internal/contracttest` (checksum-verified). Never commit a copied schema or example tree. |
+| Sibling Yeetcraft missing | Contract tests skip locally. CI checks out Yeetcraft `contracts/companion/v1/` read-only and sets `YEETCRAFT_CONTRACT_REQUIRED=1`, so they always run there. |
 | Hash mismatch | Fail the test. Do not “fix” companion copies to match local experiments. |
 
 ## What is in this directory now

@@ -20,9 +20,10 @@ These are **separate products**:
 ## Current status
 
 **Phase 0 was accepted for MVP progression on 2026-09-18. Phase 1 contract
-review merged. Phase 2 headless capture foundation is implemented on
-`feat/phase-2/headless-capture` and ready for human review / PR to companion
-`dev`.** The repository contains a bounded streaming V22 parser, source-backed
+review merged. Phase 2 headless capture is merged to `dev`. Phase 4 (upload
+queue) is implemented on `claude/phase-4-uploader-805a01` and tested against a
+mock of the v1 contract; real end-to-end waits on the Yeetcraft Phase 3 ingest
+endpoint.** The repository contains a bounded streaming V22 parser, source-backed
 typed parsing for selected damage and metadata events, fail-closed tracked-character
 configuration, death detection with contract ID recipes, local SQLite persistence,
 combat-log tailing with restart/truncation/rotation handling, the headless
@@ -44,9 +45,14 @@ not an MVP gate.
 - File watching / resume (`internal/logwatcher`)
 - Headless capture command (`cmd/yeetcraft-companion --log-file <path> [--once]`)
 
+**Implemented (Phase 4, see [docs/PHASE_4_UPLOAD_QUEUE.md](docs/PHASE_4_UPLOAD_QUEUE.md)):**
+
+- SQLite upload outbox with retryable, idempotent batches (`internal/uploader`)
+- `status`, `retry`, `requeue`, `ignore`, `restore` commands
+
 **Not implemented yet:**
 
-- Upload to Yeetcraft (`internal/uploader`, Phase 4)
+- Real end-to-end upload against the Yeetcraft Phase 3 ingest endpoint
 - Review UI (`internal/review`, Phase 5)
 - Wails desktop shell (Phase 6)
 - WoW addon integration (deferred)
@@ -82,6 +88,23 @@ For a single poll (tests and debugging):
 Without `--log-file`, the command prints usage and exits non-zero. Production
 capture requires tracked GUID configuration and fails closed when it is missing.
 
+### Upload to Yeetcraft
+
+Upload is off unless `YEETCRAFT_API_BASE_URL` is set. It then needs the
+dedicated companion key in `COMPANION_API_KEY` (or `COMPANION_API_KEY_FILE`, a
+local file outside Git). Captured deaths go into a local outbox in the same
+transaction and upload in the background; an offline or sleeping server only
+delays sync.
+
+```bash
+export YEETCRAFT_API_BASE_URL=https://<your-api-host>
+export COMPANION_API_KEY=<companion key>
+./bin/yeetcraft-companion --log-file /path/to/WoWCombatLog.txt
+./bin/yeetcraft-companion status    # capture health and sync health
+./bin/yeetcraft-companion retry     # retry now (keeps attempt history)
+./bin/yeetcraft-companion requeue --state needs_review   # after a server-side mapping fix
+```
+
 ## Test and lint
 
 ```bash
@@ -92,12 +115,13 @@ go vet ./...
 
 ## Configuration
 
-Copy `.env.example` to `.env` and adjust placeholders when features that read configuration are implemented. Never commit real API keys or combat logs.
+Copy `.env.example` to `.env` and adjust the placeholders. Never commit real API keys or combat logs.
 
 ## Documentation
 
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 - [Yeetcraft integration](docs/YEETCRAFT_INTEGRATION.md)
+- [Phase 4 upload queue](docs/PHASE_4_UPLOAD_QUEUE.md)
 - [Character and encounter handoff](docs/CHARACTER_AND_ENCOUNTER_HANDOFF.md)
 - [Combat-log capabilities](docs/COMBAT_LOG_CAPABILITIES.md)
 - [Agent instructions](AGENTS.md) — for AI coding assistants working in this repo

@@ -62,7 +62,10 @@ func pragmaDSN(path string) string {
 		"foreign_keys(1)",
 		fmt.Sprintf("busy_timeout(%d)", defaultBusyTimeout),
 	}
-	return path + "?_pragma=" + strings.Join(pragmas, "&_pragma=")
+	// _txlock=immediate takes the write lock at BEGIN. Capture and the
+	// uploader write from separate goroutines; a deferred transaction that
+	// reads and then writes could fail with SQLITE_BUSY instead of waiting.
+	return path + "?_pragma=" + strings.Join(pragmas, "&_pragma=") + "&_txlock=immediate"
 }
 
 // GetSetting returns a settings value or empty string when unset.
