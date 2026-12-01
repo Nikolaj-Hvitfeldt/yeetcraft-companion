@@ -17,6 +17,7 @@ import (
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/parser"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/session"
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/storage"
+	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/uploader"
 )
 
 const (
@@ -31,6 +32,10 @@ type captureOptions struct {
 	PollInterval      time.Duration
 	InactivityTimeout time.Duration
 	Lookup            func(string) (string, bool)
+	// ReadFile reads COMPANION_API_KEY_FILE; nil means os.ReadFile.
+	ReadFile func(string) ([]byte, error)
+	// UploadTuning overrides uploader timing (tests only).
+	UploadTuning *uploader.Config
 }
 
 type captureService struct {
@@ -49,16 +54,15 @@ func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int 
 		writeConfigError(stderr, err)
 		return exitConfig
 	}
+	// Upload configuration fails closed before anything is written, like
+	// tracked-character configuration.
+	uploadCfg, err := loadUploadConfig(opts.Lookup, opts.ReadFile)
+	if err != nil {
+		writeConfigError(stderr, err)
+		return exitConfig
+	}
 
-	dbPath := opts.DBPath
-	if dbPath == "" {
-		if value, ok := opts.Lookup(envCompanionDBPath); ok && strings.TrimSpace(value) != "" {
-			dbPath = strings.TrimSpace(value)
-		}
-	}
-	if dbPath == "" {
-		dbPath = filepath.Join("data", "companion.db")
-	}
+	dbPath := resolveDBPath(opts.DBPath, opts.Lookup)
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		fmt.Fprintf(stderr, "create database directory: %v\n", err)
 		return exitFailure
@@ -108,12 +112,49 @@ func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int 
 		watcher: logwatcher.New(opts.LogFile, committed, identity),
 	}
 
+	up, err := newUploader(db, uploadCfg, cfg.InstallationID, opts.UploadTuning, stderr)
+	if err != nil {
+		writeConfigError(stderr, err)
+		return exitConfig
+	}
+	if up != nil {
+		fmt.Fprintf(stderr, "upload: enabled (%s)\n", up.Endpoint())
+	} else {
+		fmt.Fprintln(stderr, "upload: disabled (YEETCRAFT_API_BASE_URL not set); events stay in the local outbox")
+	}
+
 	if opts.Once {
 		if err := service.pollOnce(ctx); err != nil {
 			fmt.Fprintf(stderr, "capture poll: %v\n", err)
 			return exitFailure
 		}
+		if up != nil {
+			// Capture already committed; an upload problem is sync health,
+			// not a capture failure, so it does not change the exit code.
+			// Like Run, a new process may carry a corrected credential.
+			if err := db.ClearUploadPause(ctx); err != nil {
+				fmt.Fprintf(stderr, "upload: %v\n", err)
+			}
+			if _, err := up.Drain(ctx, onceMaxBatches); err != nil {
+				fmt.Fprintf(stderr, "upload: %v\n", err)
+			}
+		}
 		return exitOK
+	}
+
+	// The uploader runs beside capture with its own goroutine; it never
+	// blocks polling, and a slow or offline server only delays sync.
+	if up != nil {
+		uploadCtx, stopUpload := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			up.Run(uploadCtx)
+		}()
+		defer func() {
+			stopUpload()
+			<-done
+		}()
 	}
 
 	ticker := time.NewTicker(opts.PollInterval)
@@ -341,6 +382,8 @@ func deathToEventInput(death detection.DeathCandidate) (storage.EventInput, erro
 		HoldReason:    holdReason,
 		ReviewStatus:  reviewStatus,
 		Confidence:    string(confidenceForDeath(death)),
+		EncounterID:   death.Encounter.EncounterID,
+		HasEncounter:  death.Encounter.Active && death.Encounter.EncounterID > 0,
 		Causes:        causes,
 	}, nil
 }
@@ -420,6 +463,10 @@ func writeConfigError(w io.Writer, err error) {
 		fmt.Fprintln(w, "Every tracked GUID must match the Player-<server>-<id> shape.")
 	case errors.Is(err, config.ErrInvalidLogTimezone):
 		fmt.Fprintln(w, "Set WOW_LOG_TIMEZONE to a valid IANA timezone name.")
+	case errors.Is(err, config.ErrUploadCredentialMissing), errors.Is(err, config.ErrUploadCredentialFile):
+		fmt.Fprintln(w, "Upload is enabled by YEETCRAFT_API_BASE_URL. Set COMPANION_API_KEY, or COMPANION_API_KEY_FILE to a local file holding the key, or unset YEETCRAFT_API_BASE_URL to capture without uploading.")
+	case errors.Is(err, uploader.ErrInsecureBaseURL), errors.Is(err, uploader.ErrInvalidBaseURL):
+		fmt.Fprintln(w, "Set YEETCRAFT_API_BASE_URL to the API origin, for example https://<service>.onrender.com (no credentials or query string).")
 	}
 }
 
