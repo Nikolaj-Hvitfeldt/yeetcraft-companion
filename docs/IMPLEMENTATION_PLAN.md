@@ -91,7 +91,8 @@ evidence: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
 - **Not sent:** `category` (server default) and `run.seasonId` (no local
   Yeetcraft season IDs yet).
 - **CI reads the canonical contract** through a read-only sparse checkout of
-  Yeetcraft `dev`, verified against the recorded checksums.
+  Yeetcraft pinned to a commit SHA (bumped deliberately together with the
+  recorded checksums), verified against those checksums.
 
 ### 2026-12-01 — Phase 5 local review (companion side)
 

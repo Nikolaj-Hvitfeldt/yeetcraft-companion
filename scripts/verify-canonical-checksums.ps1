@@ -1,11 +1,46 @@
 # Verifies companion recorded checksums against Yeetcraft canonical artifacts.
 # Does not copy schemas. No Go/npm runtime dependency.
+#
+# The canonical contract directory (.../contracts/companion/v1) is found the
+# same way internal/contracttest finds it:
+#   1. YEETCRAFT_CONTRACT_DIR, if set;
+#   2. otherwise a Yeetcraft/ or yeetcraft/ sibling, searched from the companion
+#      root upward (so git worktrees nested in the companion repo work).
+#
+# Exit codes: 0 = verified; 1 = check failed; 2 = contract not found. Pass
+# -AllowMissingSibling to turn "contract not found" into a skipped pass (exit
+# 0) when only the local checks (recorded file present, no schema copies,
+# relative links) are wanted.
+param(
+    [switch]$AllowMissingSibling
+)
+
 $ErrorActionPreference = "Stop"
 $CompanionRoot = Split-Path -Parent $PSScriptRoot
 $Recorded = Join-Path $CompanionRoot "testdata\contract\v1\CANONICAL_CHECKSUMS.sha256"
-$YeetcraftRoot = Resolve-Path (Join-Path $CompanionRoot "..\Yeetcraft") -ErrorAction SilentlyContinue
-if (-not $YeetcraftRoot) {
-    $YeetcraftRoot = Resolve-Path (Join-Path $CompanionRoot "..\yeetcraft") -ErrorAction SilentlyContinue
+
+function Find-ContractDir {
+    $fromEnv = $env:YEETCRAFT_CONTRACT_DIR
+    if ($fromEnv -and $fromEnv.Trim()) {
+        $dir = $fromEnv.Trim()
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+            Write-Error "YEETCRAFT_CONTRACT_DIR does not exist: $dir"
+        }
+        return (Resolve-Path -LiteralPath $dir).Path
+    }
+    $current = $CompanionRoot
+    while ($current) {
+        $parent = Split-Path -Parent $current
+        if (-not $parent -or $parent -eq $current) { break }
+        foreach ($name in @("Yeetcraft", "yeetcraft")) {
+            $candidate = Join-Path $parent "$name\contracts\companion\v1"
+            if (Test-Path -LiteralPath $candidate -PathType Container) {
+                return (Resolve-Path -LiteralPath $candidate).Path
+            }
+        }
+        $current = $parent
+    }
+    return $null
 }
 
 Write-Host "Recorded checksums: $Recorded"
@@ -16,48 +51,48 @@ if (-not (Test-Path $Recorded)) {
 $contractCopies = @(
     Get-ChildItem -Path $CompanionRoot -Recurse -Filter "ingest-batch-*.schema.json" -ErrorAction SilentlyContinue
     Get-ChildItem -Path $CompanionRoot -Recurse -Filter "error.schema.json" -ErrorAction SilentlyContinue
-) | Where-Object { $_.FullName -notmatch '\\testdata\\contract\\v1\\derived\\' }
+) | Where-Object {
+    $_.FullName -notmatch '\\testdata\\contract\\v1\\derived\\' -and
+    $_.FullName -notmatch '\\_contract\\'
+}
 
 if ($contractCopies.Count -gt 0) {
     Write-Error "Forbidden canonical schema copy in companion repo: $($contractCopies.FullName -join ', ')"
 }
 
-$lines = Get-Content -LiteralPath $Recorded | Where-Object { $_ -and $_ -notmatch '^#' }
+$lines = @(Get-Content -LiteralPath $Recorded | Where-Object { $_ -and $_ -notmatch '^#' })
 if ($lines.Count -lt 1) {
     Write-Error "Recorded checksum file has no digest lines"
 }
 
-if (-not $YeetcraftRoot) {
-    Write-Host "Sibling Yeetcraft checkout not found. Recorded checksums kept; live compare deferred to Phase 2/3 CI."
-    Write-Host "verify-canonical-checksums: recorded file present, no schema fork detected."
-    exit 0
-}
-
-$canonicalChecksums = Join-Path $YeetcraftRoot "contracts\companion\v1\CHECKSUMS.sha256"
-if (-not (Test-Path $canonicalChecksums)) {
-    Write-Error "Sibling Yeetcraft is missing contracts/companion/v1/CHECKSUMS.sha256"
-}
-
-$recordedText = [IO.File]::ReadAllText($Recorded).Replace("`r`n", "`n")
-$canonicalText = [IO.File]::ReadAllText($canonicalChecksums).Replace("`r`n", "`n")
-if ($recordedText -ne $canonicalText) {
-    Write-Error "CANONICAL_CHECKSUMS.sha256 differs from Yeetcraft CHECKSUMS.sha256. Copy the canonical file after Validate."
-}
-
-$v1 = Join-Path $YeetcraftRoot "contracts\companion\v1"
-foreach ($line in $lines) {
-    if ($line -notmatch '^([0-9a-f]{64})  (.+)$') {
-        Write-Error "Malformed checksum line: $line"
+$v1 = Find-ContractDir
+if ($v1) {
+    Write-Host "Canonical contract: $v1"
+    $canonicalChecksums = Join-Path $v1 "CHECKSUMS.sha256"
+    if (-not (Test-Path $canonicalChecksums)) {
+        Write-Error "Canonical contract is missing CHECKSUMS.sha256: $v1"
     }
-    $expected = $Matches[1]
-    $rel = $Matches[2] -replace '/', '\'
-    $path = Join-Path $v1 $rel
-    if (-not (Test-Path $path)) {
-        Write-Error "Canonical artifact missing: $rel"
+
+    $recordedText = [IO.File]::ReadAllText($Recorded).Replace("`r`n", "`n")
+    $canonicalText = [IO.File]::ReadAllText($canonicalChecksums).Replace("`r`n", "`n")
+    if ($recordedText -ne $canonicalText) {
+        Write-Error "CANONICAL_CHECKSUMS.sha256 differs from Yeetcraft CHECKSUMS.sha256. Copy the canonical file after Validate."
     }
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
-    if ($actual -ne $expected) {
-        Write-Error "Checksum drift for $rel (recorded $expected, disk $actual)"
+
+    foreach ($line in $lines) {
+        if ($line -notmatch '^([0-9a-f]{64})  (.+)$') {
+            Write-Error "Malformed checksum line: $line"
+        }
+        $expected = $Matches[1]
+        $rel = $Matches[2] -replace '/', '\'
+        $path = Join-Path $v1 $rel
+        if (-not (Test-Path $path)) {
+            Write-Error "Canonical artifact missing: $rel"
+        }
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) {
+            Write-Error "Checksum drift for $rel (recorded $expected, disk $actual)"
+        }
     }
 }
 
@@ -83,8 +118,19 @@ function Get-HeadingSlugs([string]$MarkdownPath) {
     return $slugs
 }
 
+# Links into the sibling Yeetcraft repo resolve only when it sits directly
+# next to the companion root. Elsewhere (a git worktree, or a contract found
+# through YEETCRAFT_CONTRACT_DIR) those links are reported as skipped.
+$CompanionParent = Split-Path -Parent $CompanionRoot
+$DirectSibling = @("Yeetcraft", "yeetcraft") |
+    ForEach-Object { Join-Path $CompanionParent $_ } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+    Select-Object -First 1
+$script:SkippedLinks = 0
+
 function Test-RelativeMarkdownLinks([string]$MarkdownPath) {
     $dir = Split-Path -Parent $MarkdownPath
+    $rootPrefix = $CompanionRoot.TrimEnd('\') + '\'
     $content = Get-Content -Raw -Encoding utf8 -LiteralPath $MarkdownPath
     foreach ($match in [regex]::Matches($content, '\[(?:[^\]]+)\]\(([^)]+)\)')) {
         $href = $match.Groups[1].Value.Trim()
@@ -105,6 +151,13 @@ function Test-RelativeMarkdownLinks([string]$MarkdownPath) {
         ) | Select-Object -Unique
         $hit = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if (-not $hit) {
+            $outsideRepo = -not $resolved.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)
+            $intoYeetcraft = $resolved -match '(?i)\\yeetcraft\\'
+            if ($outsideRepo -and $intoYeetcraft -and -not $DirectSibling) {
+                $script:SkippedLinks++
+                Write-Host "    skipped (no sibling Yeetcraft next to the companion root): $href"
+                continue
+            }
             Write-Error "Broken relative link in $MarkdownPath : $href"
         }
         if ($frag -and $hit.ToLowerInvariant().EndsWith(".md")) {
@@ -127,6 +180,17 @@ Write-Host "Relative links (Validate docs + file maps)..."
     Write-Host "  links: $_"
     Test-RelativeMarkdownLinks $_
 }
+if ($script:SkippedLinks -gt 0) {
+    Write-Host "Skipped $($script:SkippedLinks) cross-repository link(s)."
+}
 
-Write-Host "verify-canonical-checksums passed against sibling Yeetcraft ($($lines.Count) artifacts)."
-Write-Host "Deferred CI: companion go-test derived copies; GitHub Actions for this script."
+if (-not $v1) {
+    if ($AllowMissingSibling) {
+        Write-Host "verify-canonical-checksums SKIPPED the contract comparison: no canonical contract found (set YEETCRAFT_CONTRACT_DIR or check out Yeetcraft next to the companion). Local checks passed."
+        exit 0
+    }
+    Write-Host "verify-canonical-checksums FAILED: no canonical contract found. Set YEETCRAFT_CONTRACT_DIR to .../contracts/companion/v1, check out Yeetcraft next to the companion, or pass -AllowMissingSibling to run only the local checks."
+    exit 2
+}
+
+Write-Host "verify-canonical-checksums passed against $v1 ($($lines.Count) artifacts)."

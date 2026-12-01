@@ -115,6 +115,26 @@ export COMPANION_API_KEY=<companion key>
 ./bin/yeetcraft-companion review     # items needing review; review show <id>, review ignore <id> --reason ...
 ```
 
+Keep the key file outside the repository, for example
+`%LOCALAPPDATA%\yeetcraft-companion\companion-api-key.txt`, and point
+`COMPANION_API_KEY_FILE` at it. `.gitignore` also ignores `*api-key*.txt`,
+`*api_key*.txt`, `*apikey*.txt` and `*.secret` as a backstop.
+
+### One installation per tracked character
+
+Run **one companion installation per tracked character**: each GUID should
+appear in exactly one installation's `YEETCRAFT_TRACKED_GUIDS`. Normally each
+player runs the companion on their own PC and tracks only their own
+character(s).
+
+Why: the run and event IDs (`clientRunId`, `clientEventId`) hash the key-start
+and death instants read from that PC's combat log, which uses the PC's local
+clock and `WOW_LOG_TIMEZONE`. Two PCs that log the same key a few milliseconds
+apart produce different IDs, and Yeetcraft deduplicates by `clientEventId`, so
+a character tracked by two installations has every death uploaded twice. The
+companion prints a reminder at startup when upload is enabled. See
+[docs/YEETCRAFT_INTEGRATION.md](docs/YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character).
+
 ## Test and lint
 
 ```bash
@@ -122,6 +142,11 @@ gofmt -w .
 go test ./...
 go vet ./...
 ```
+
+On Windows, `scripts/verify.ps1` runs the same three checks and exits non-zero
+when any of them fails. `scripts/verify-canonical-checksums.ps1` compares the
+recorded contract checksums with Yeetcraft (see
+[testdata/contract/v1/README.md](testdata/contract/v1/README.md)).
 
 ## Configuration
 

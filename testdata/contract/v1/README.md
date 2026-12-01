@@ -17,9 +17,9 @@ which is a recorded snapshot of Yeetcraft
 
 | Event | Action |
 | ----- | ------ |
-| Yeetcraft fixture/schema change | Re-run Yeetcraft `scripts/validate-contract.ps1 -WriteChecksums`, then copy the new `CHECKSUMS.sha256` over this file in a companion PR. Do not hand-edit hashes. |
+| Yeetcraft fixture/schema change | Re-run Yeetcraft `scripts/validate-contract.ps1 -WriteChecksums`, then, in one companion PR, copy the new `CHECKSUMS.sha256` over this file **and** bump the contract checkout `ref:` in `.github/workflows/go.yml` to the Yeetcraft commit that holds that contract. Do not hand-edit hashes. |
 | Companion test needs JSON bytes | Read it through `internal/contracttest` (checksum-verified). Never commit a copied schema or example tree. |
-| Sibling Yeetcraft missing | Contract tests skip locally. CI checks out Yeetcraft `contracts/companion/v1/` read-only and sets `YEETCRAFT_CONTRACT_REQUIRED=1`, so they always run there. |
+| Sibling Yeetcraft missing | Contract tests skip locally (or point `YEETCRAFT_CONTRACT_DIR` at a checkout's `contracts/companion/v1`). CI checks out Yeetcraft `contracts/companion/v1/` read-only at the pinned commit and sets `YEETCRAFT_CONTRACT_REQUIRED=1`, so they always run there. |
 | Hash mismatch | Fail the test. Do not “fix” companion copies to match local experiments. |
 
 ## What is in this directory now
@@ -29,7 +29,9 @@ which is a recorded snapshot of Yeetcraft
 
 There is **no** copied `schema/` or `examples/` tree here.
 
-Verify (sibling checkout required for live hash compare):
+Verify (needs the canonical contract: a sibling Yeetcraft checkout or
+`YEETCRAFT_CONTRACT_DIR`; exits 2 when neither is found unless
+`-AllowMissingSibling` is passed):
 
 ```powershell
 powershell -NoProfile -File scripts/verify-canonical-checksums.ps1

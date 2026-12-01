@@ -45,6 +45,12 @@ type captureOptions struct {
 // combat-log file while the current one is idle.
 const followCheckInterval = 2 * time.Second
 
+// oneInstallationNote is printed at startup when upload is enabled. Event IDs
+// hash instants read from this PC's combat log (local clock and
+// WOW_LOG_TIMEZONE), so two installations tracking the same character produce
+// different IDs and the server counts each death twice.
+const oneInstallationNote = "upload: track each character in exactly one companion installation; a character tracked by two installations has its deaths uploaded twice"
+
 type captureService struct {
 	cfg              config.Config
 	db               *storage.DB
@@ -131,6 +137,7 @@ func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int 
 	}
 	if up != nil {
 		fmt.Fprintf(stderr, "upload: enabled (%s)\n", up.Endpoint())
+		fmt.Fprintln(stderr, oneInstallationNote)
 	} else {
 		fmt.Fprintln(stderr, "upload: disabled (YEETCRAFT_API_BASE_URL not set); events stay in the local outbox")
 	}

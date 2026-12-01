@@ -136,6 +136,7 @@ func TestOnceCaptureUploadsAndStatusSeparatesCaptureFromSync(t *testing.T) {
 	if ingest.requestCount() != 1 {
 		t.Fatalf("requests = %d, want 1", ingest.requestCount())
 	}
+	mustContain(t, stderr.String(), "upload: enabled", oneInstallationNote)
 	out := statusOutput(t, dbPath, env)
 	mustContain(t, out,
 		"Capture health", "events captured:      1",
