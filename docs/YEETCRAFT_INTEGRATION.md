@@ -98,6 +98,28 @@ GUID-first mapping to configured tracked identities; unmapped GUIDs are
 `unknown` / `needs_review`. Implementation is blocked on Yeetcraft
 `characters.guid`.
 
+### One installation per tracked character
+
+**Decision (2026-12-01):** run one companion installation per tracked
+character. Each tracked GUID must appear in exactly one installation's
+`YEETCRAFT_TRACKED_GUIDS`; normally each player tracks only their own
+character(s) on their own PC.
+
+Reason: the contract's `clientRunId` and `clientEventId` hash the
+`challengeModeStartInstant` and `deathInstant` that this companion reads from
+its own combat log. Those timestamps carry no zone and come from the local
+clock; the companion converts them with `WOW_LOG_TIMEZONE`. Two PCs logging the
+same key a few milliseconds apart (or with different timezone settings)
+therefore produce different IDs. Yeetcraft deduplicates on `clientEventId`, so
+the same death tracked by two installations is accepted twice and counted
+twice in the totals.
+
+This is an operating rule, not an enforced check: the companion cannot see
+other installations. It prints a reminder at startup when upload is enabled.
+Making cross-installation deduplication work would need a coarser or
+tolerance-based run identity, which is a change to the frozen contract hash
+recipe (Yeetcraft-owned, not planned).
+
 ---
 
 ## Contract ownership

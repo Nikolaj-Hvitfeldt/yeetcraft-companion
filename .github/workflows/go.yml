@@ -25,7 +25,7 @@ jobs:
           - windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -34,18 +34,28 @@ jobs:
       # testdata/contract/v1/CANONICAL_CHECKSUMS.sha256 before using it, so
       # upstream drift fails CI instead of silently changing expectations.
       # The leading underscore keeps it out of `go test ./...`.
+      #
+      # `ref` is pinned to a Yeetcraft commit, not a branch: contract changes
+      # on Yeetcraft `dev` cannot turn unrelated companion PRs red, and old
+      # companion commits stay reproducible. Bump it deliberately, in the same
+      # PR that updates CANONICAL_CHECKSUMS.sha256 (see
+      # testdata/contract/v1/README.md). Prefer a commit reachable from
+      # Yeetcraft `dev`: a commit only on a squash-merged, deleted PR branch
+      # can later be garbage-collected. Current pin: the head commit of
+      # Nikolaj-Hvitfeldt/Yeetcraft#14 (LF line endings, status wording);
+      # once #14 is merged, re-pin to the dev commit that contains it.
       - name: Checkout canonical companion contract
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Nikolaj-Hvitfeldt/Yeetcraft
-          ref: dev
+          ref: ac0f13d781e07e97d406cb9050fd68a933f2c115
           path: _contract/Yeetcraft
           sparse-checkout: contracts/companion/v1/
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true

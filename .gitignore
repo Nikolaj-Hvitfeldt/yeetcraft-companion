@@ -6,6 +6,13 @@
 *.key
 credentials.json
 secrets/
+# Companion API key files. Keep the key file outside the repository, e.g.
+# %LOCALAPPDATA%\yeetcraft-companion\companion-api-key.txt, and point
+# COMPANION_API_KEY_FILE at it; these patterns are a backstop only.
+*api-key*.txt
+*api_key*.txt
+*apikey*.txt
+*.secret
 
 # Local SQLite databases
 *.db
@@ -20,12 +27,14 @@ WoWCombatLog*.txt
 CombatLog*.txt
 **/Logs/WoWCombatLog*.txt
 
-# Application logs and diagnostics (keep testdata/logs/ fixtures)
+# Application logs and diagnostics
 *.log
 /logs/
 /diagnostics/
-!testdata/
-!testdata/**
+# Synthetic *.log fixtures are allowed under testdata/logs/synthetic/ only.
+# Nothing else under testdata/ is re-included: the secret, database and
+# raw combat-log rules above and below still apply there.
+!testdata/logs/synthetic/*.log
 
 # Build output
 bin/
@@ -73,7 +82,12 @@ plans/drafts/
 # Private local research data
 local-data/
 
-# Do not ignore intentional fixtures under testdata/
+# Never commit real combat logs, databases or env files as fixtures, even
+# under testdata/ (fixtures must be small, synthetic and anonymized).
+testdata/**/WoWCombatLog*.txt
+testdata/**/*.db*
+testdata/**/*.sqlite*
+testdata/**/.env*
 
 # Read-only CI checkout of the canonical Yeetcraft contract
 /_contract/
