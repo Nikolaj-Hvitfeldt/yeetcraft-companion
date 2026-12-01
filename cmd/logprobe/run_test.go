@@ -252,7 +252,6 @@ func TestClassifyScanErrorUsesFixedCategories(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"oversized", fmt.Errorf("wrapped: %w", parser.ErrLineTooLong), "scan combat log: oversized line"},
 		{"handler", fmt.Errorf("wrapped: %w", parser.ErrEventHandler), "scan combat log: event handler failed"},
 		{"generic", errors.New("private raw error"), "scan combat log: read or parse failure"},
 	}

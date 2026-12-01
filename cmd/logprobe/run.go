@@ -201,8 +201,6 @@ func writeScanError(writer io.Writer, err error) {
 
 func classifyScanError(err error) string {
 	switch {
-	case errors.Is(err, parser.ErrLineTooLong):
-		return "scan combat log: oversized line"
 	case errors.Is(err, parser.ErrEventHandler):
 		return "scan combat log: event handler failed"
 	default:

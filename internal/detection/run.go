@@ -1,7 +1,6 @@
 package detection
 
 import (
-	"strconv"
 	"strings"
 	"time"
 
@@ -89,23 +88,15 @@ func (r *runTracker) observe(event parser.Event, loc *time.Location) bool {
 }
 
 func (r *runTracker) observeStart(event parser.Event, loc *time.Location) bool {
-	fields := event.Fields
-	if len(fields) < 5 {
-		return false
-	}
-	mapID, ok := parseInt64(fields[2])
-	if !ok {
-		return false
-	}
-	keyLevel, ok := parseInt64(fields[4])
+	start, ok := parser.ParseChallengeModeStart(event.Fields)
 	if !ok {
 		return false
 	}
 	res := parser.ResolveCanonicalInstant(event.Envelope.Raw, loc)
 	r.active = true
-	r.mapID = mapID
-	r.dungeonName = strings.Clone(fields[1])
-	r.keystoneLevel = keyLevel
+	r.mapID = start.MapID
+	r.dungeonName = strings.Clone(start.DungeonName)
+	r.keystoneLevel = start.KeystoneLevel
 	r.startInstant = res.Canonical
 	r.startInstantHold = res.HoldReason
 	return true
@@ -172,17 +163,4 @@ func (e *encounterTracker) observe(event parser.Event) {
 		// deaths. An unparsable END line closes it too.
 		e.reset()
 	}
-}
-
-// parseInt64 parses a base-10 integer field with overflow checking.
-func parseInt64(raw string) (int64, bool) {
-	// The previous hand-rolled parser rejected a leading plus sign; keep that.
-	if strings.HasPrefix(raw, "+") {
-		return 0, false
-	}
-	value, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return value, true
 }

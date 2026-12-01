@@ -1,8 +1,6 @@
 package session
 
 import (
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/parser"
@@ -162,15 +160,7 @@ func (m *Manager) TakeAbandoned() *RunSnapshot {
 }
 
 func (m *Manager) observeStart(event parser.Event, loc *time.Location) {
-	fields := event.Fields
-	if len(fields) < 5 {
-		return
-	}
-	mapID, ok := parseInt64(fields[2])
-	if !ok {
-		return
-	}
-	keyLevel, ok := parseInt64(fields[4])
+	start, ok := parser.ParseChallengeModeStart(event.Fields)
 	if !ok {
 		return
 	}
@@ -185,9 +175,9 @@ func (m *Manager) observeStart(event parser.Event, loc *time.Location) {
 	}
 
 	snapshot := &RunSnapshot{
-		ChallengeMapID: mapID,
-		KeystoneLevel:  keyLevel,
-		DungeonName:    fields[1],
+		ChallengeMapID: start.MapID,
+		KeystoneLevel:  start.KeystoneLevel,
+		DungeonName:    start.DungeonName,
 		StartedAt:      now,
 		LastActivity:   now,
 	}
@@ -199,8 +189,8 @@ func (m *Manager) observeStart(event parser.Event, loc *time.Location) {
 
 	clientRunID, err := ClientRunID(RunIDParams{
 		ChallengeModeStartInstant: res.Canonical,
-		ChallengeMapID:            int(mapID),
-		KeystoneLevel:             int(keyLevel),
+		ChallengeMapID:            int(start.MapID),
+		KeystoneLevel:             int(start.KeystoneLevel),
 	})
 	if err != nil {
 		snapshot.State = RunStateCandidate
@@ -260,17 +250,4 @@ func (m *Manager) closeAsAbandoned() *RunSnapshot {
 
 func isTerminal(state RunState) bool {
 	return state == RunStateCompleted || state == RunStateAbandoned
-}
-
-// parseInt64 parses a base-10 integer field with overflow checking. A leading
-// plus sign is rejected, as the previous hand-rolled parser did.
-func parseInt64(raw string) (int64, bool) {
-	if strings.HasPrefix(raw, "+") {
-		return 0, false
-	}
-	value, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return value, true
 }
