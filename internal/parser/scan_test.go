@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -326,16 +327,147 @@ func scanChunk(t *testing.T, chunk string, resume ResumeState, types *[]string) 
 	return next, err
 }
 
-func TestScanReaderOversizedTypedLineIsTerminal(t *testing.T) {
-	input := "COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.0.0,PROJECT_ID,1\n" +
-		strings.Join(syntheticSpellDamage("SPELL_DAMAGE"), ",") + "\n"
-	summary, err := ScanReader(strings.NewReader(input), 100, &ParserState{}, func(Event) error {
+// Regression for C1-02: an oversized line used to stop the scan for good, so
+// capture crash-looped on the same offset. It is now skipped to its
+// terminator, counted, and scanning continues with correct line numbers.
+func TestScanReaderSkipsOversizedLines(t *testing.T) {
+	const header = "COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.0.0,PROJECT_ID,1"
+	spell := strings.Join(syntheticSpellDamage("SPELL_DAMAGE"), ",")
+	huge := strings.Repeat("\x00", 250)
+	tests := []struct {
+		name          string
+		input         string
+		wantLines     []int // line numbers handed to the handler
+		wantOversized int
+		wantMalformed int
+		wantConsumed  int64
+		wantTail      string
+		wantDiscard   bool
+	}{
+		{
+			name:          "oversized typed line between valid lines",
+			input:         header + "\n" + spell + "\n" + header + "\n",
+			wantLines:     []int{1, 3},
+			wantOversized: 1,
+		},
+		{
+			name:          "CRLF terminated garbage",
+			input:         header + "\r\n" + huge + "\r\n" + header + "\r\n",
+			wantLines:     []int{1, 3},
+			wantOversized: 1,
+		},
+		{
+			name:          "two oversized lines in a row",
+			input:         huge + "\n" + huge + "\n" + header + "\n",
+			wantLines:     []int{3},
+			wantOversized: 2,
+		},
+		{
+			name:          "oversized unterminated tail is consumed and remembered",
+			input:         header + "\n" + huge,
+			wantLines:     []int{1},
+			wantOversized: 0,
+			wantDiscard:   true,
+		},
+		{
+			name:         "short unterminated tail stays pending",
+			input:        header + "\npartial",
+			wantLines:    []int{1},
+			wantTail:     "partial",
+			wantConsumed: int64(len(header) + 1),
+		},
+		{
+			name:          "malformed lines are counted",
+			input:         header + "\n" + "1/15/2026 20:00:00.0000  SPELL_DAMAGE,\"broken\n" + header + "\n",
+			wantLines:     []int{1, 2, 3},
+			wantMalformed: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state := &ParserState{}
+			var got []int
+			summary, resume, err := ScanReaderFrom(strings.NewReader(tt.input), 100, ResumeState{ParserState: state}, func(event Event) error {
+				got = append(got, event.LineNumber)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if strings.Join(intsToStrings(got), ",") != strings.Join(intsToStrings(tt.wantLines), ",") {
+				t.Fatalf("handled lines = %v, want %v", got, tt.wantLines)
+			}
+			if summary.OversizedLines != tt.wantOversized || state.OversizedLines != tt.wantOversized {
+				t.Fatalf("oversized summary=%d state=%d, want %d", summary.OversizedLines, state.OversizedLines, tt.wantOversized)
+			}
+			if state.MalformedLines != tt.wantMalformed {
+				t.Fatalf("malformed = %d, want %d", state.MalformedLines, tt.wantMalformed)
+			}
+			wantConsumed := tt.wantConsumed
+			if wantConsumed == 0 {
+				wantConsumed = int64(len(tt.input))
+			}
+			if summary.BytesConsumed != wantConsumed || resume.ByteOffset != wantConsumed {
+				t.Fatalf("consumed=%d offset=%d, want %d", summary.BytesConsumed, resume.ByteOffset, wantConsumed)
+			}
+			if resume.PendingLine != tt.wantTail {
+				t.Fatalf("pending = %q, want %q", resume.PendingLine, tt.wantTail)
+			}
+			if state.DiscardingLine != tt.wantDiscard {
+				t.Fatalf("discarding = %v, want %v", state.DiscardingLine, tt.wantDiscard)
+			}
+		})
+	}
+}
+
+// An oversized line split across polls is skipped as one line once its
+// terminator arrives, and the persisted state round-trips through JSON.
+func TestScanReaderOversizedLineAcrossResume(t *testing.T) {
+	const header = "COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.0.0,PROJECT_ID,1"
+	first := header + "\n" + strings.Repeat("x", 150)
+	state := &ParserState{}
+	var lines []int
+	handle := func(event Event) error {
+		lines = append(lines, event.LineNumber)
 		return nil
-	})
-	if !errors.Is(err, ErrLineTooLong) {
-		t.Fatalf("error = %v", err)
 	}
-	if summary.LinesComplete != 1 || summary.TypedParsed != 0 {
-		t.Fatalf("summary = %#v", summary)
+	_, resume, err := ScanReaderFrom(strings.NewReader(first), 100, ResumeState{ParserState: state}, handle)
+	if err != nil {
+		t.Fatal(err)
 	}
+	encoded, err := EncodeParserState(resume.ParserState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeParserState(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.DiscardingLine {
+		t.Fatalf("decoded state lost discarding flag: %s", encoded)
+	}
+	resume.ParserState = decoded
+
+	second := "more-garbage\n" + header + "\n"
+	summary, next, err := ScanReaderFrom(strings.NewReader(second), 100, resume, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.OversizedLines != 1 || decoded.OversizedLines != 1 || decoded.DiscardingLine {
+		t.Fatalf("summary=%#v state=%#v", summary, decoded)
+	}
+	if len(lines) != 2 || lines[0] != 1 || lines[1] != 3 {
+		t.Fatalf("lines = %v, want [1 3]", lines)
+	}
+	if want := int64(len(first) + len(second)); next.ByteOffset != want {
+		t.Fatalf("offset = %d, want %d", next.ByteOffset, want)
+	}
+}
+
+func intsToStrings(values []int) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = strconv.Itoa(v)
+	}
+	return out
 }

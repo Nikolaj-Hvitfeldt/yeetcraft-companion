@@ -142,3 +142,55 @@ func TestManagerCloseAndInactivityDoNotQueueSupersededRuns(t *testing.T) {
 		t.Fatalf("CheckInactivity must not also queue the run: %+v", queued)
 	}
 }
+
+// C1-01: a failed CHALLENGE_MODE_END with a keystone level ends the run as
+// abandoned (queued for TakeAbandoned); a zeroed END does not.
+func TestManagerFailedEndAbandonsRun(t *testing.T) {
+	tests := []struct {
+		name          string
+		end           string
+		wantState     RunState
+		wantAbandoned bool
+	}{
+		{"failed END with key level", `1/15/2026 20:30:00.0000 CHALLENGE_MODE_END,501,0,12,1800000,1800,1800`, RunStateAbandoned, true},
+		{"zeroed END", `1/15/2026 20:30:00.0000 CHALLENGE_MODE_END,0,0,0,0,0,0`, RunStateActive, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, _ := testManager(t)
+			state := &parser.ParserState{}
+			lines := []string{
+				"COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.0.0,PROJECT_ID,1",
+				`1/15/2026 20:00:00.0000 CHALLENGE_MODE_START,"Synthetic Dungeon",501,100,12,[1]`,
+				tt.end,
+			}
+			for i, line := range lines {
+				m.Observe(parser.ParseLine(i+1, line, state), time.UTC)
+			}
+			if m.State() != tt.wantState {
+				t.Fatalf("state = %q, want %q", m.State(), tt.wantState)
+			}
+			abandoned := m.TakeAbandoned()
+			if (abandoned != nil) != tt.wantAbandoned {
+				t.Fatalf("abandoned = %+v, want %v", abandoned, tt.wantAbandoned)
+			}
+			if tt.wantAbandoned {
+				if abandoned.ClientRunID == "" || abandoned.EndedAt == nil {
+					t.Fatalf("abandoned snapshot = %+v", abandoned)
+				}
+				if m.Current() != nil || m.TakeCompleted() != nil {
+					t.Fatal("abandoned run must be neither current nor completed")
+				}
+			}
+		})
+	}
+}
+
+// C1-09: an overflowing map ID must not start a run with a wrapped value.
+func TestManagerIgnoresOverflowingStart(t *testing.T) {
+	m, _ := testManager(t)
+	m.Observe(metadataEvent(`1/15/2026 20:00:00.0000 CHALLENGE_MODE_START,"Synthetic Dungeon",99999999999999999999,100,12,[1]`), time.UTC)
+	if m.State() != RunStateIdle {
+		t.Fatalf("state = %q, want idle", m.State())
+	}
+}

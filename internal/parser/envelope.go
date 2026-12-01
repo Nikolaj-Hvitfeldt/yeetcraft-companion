@@ -398,25 +398,37 @@ func localWallTimeFromComponents(c envelopeComponents, loc *time.Location) (time
 	return t, true
 }
 
+// hasDuplicateWallTime reports whether another instant within one hour of t
+// shows the same local wall clock in loc (a DST fall-back overlap).
+//
+// An instant u shows wall clock w exactly when u = w - offset(u). Within the
+// ±1h window the zone offset can only take the values it has at t-1h, t and
+// t+1h, so testing those candidates is equivalent to scanning every second
+// of the window.
 func hasDuplicateWallTime(loc *time.Location, t time.Time) bool {
+	t = t.UTC()
 	local := t.In(loc)
-	y, m, d := local.Date()
-	h, min, sec := local.Clock()
-	ns := local.Nanosecond()
-
-	start := t.UTC().Add(-time.Hour)
-	for offset := time.Duration(0); offset <= 2*time.Hour; offset += time.Second {
-		candidate := start.Add(offset)
-		cy, cm, cd := candidate.In(loc).Date()
-		ch, cmin, cs := candidate.In(loc).Clock()
-		cns := candidate.In(loc).Nanosecond()
-		if cy == y && int(cm) == int(m) && cd == d && ch == h && cmin == min && cs == sec && cns == ns {
-			if !candidate.Equal(t.UTC()) {
-				return true
-			}
+	wall := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), local.Second(), local.Nanosecond(), time.UTC)
+	windowStart, windowEnd := t.Add(-time.Hour), t.Add(time.Hour)
+	for _, probe := range [...]time.Time{windowStart, t, windowEnd} {
+		_, offset := probe.In(loc).Zone()
+		candidate := wall.Add(-time.Duration(offset) * time.Second)
+		if candidate.Equal(t) || candidate.Before(windowStart) || candidate.After(windowEnd) {
+			continue
+		}
+		if sameWallClock(candidate.In(loc), local) {
+			return true
 		}
 	}
 	return false
+}
+
+func sameWallClock(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	ah, amin, as := a.Clock()
+	bh, bmin, bs := b.Clock()
+	return ay == by && am == bm && ad == bd && ah == bh && amin == bmin && as == bs && a.Nanosecond() == b.Nanosecond()
 }
 
 func formatCanonicalInstant(t time.Time) string {

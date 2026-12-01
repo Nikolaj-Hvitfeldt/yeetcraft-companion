@@ -1,6 +1,8 @@
 package session
 
 import (
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/parser"
@@ -60,6 +62,12 @@ func (m *Manager) State() RunState {
 		return RunStateIdle
 	}
 	return m.current.State
+}
+
+// HasRun reports whether a non-terminal run is open. Unlike Current it does
+// not copy the snapshot, so it is cheap enough to call for every log line.
+func (m *Manager) HasRun() bool {
+	return m.current != nil && !isTerminal(m.current.State)
 }
 
 // Current returns a copy of the active run snapshot, or nil when idle or terminal.
@@ -140,9 +148,10 @@ func (m *Manager) TakeCompleted() *RunSnapshot {
 	return &snapshot
 }
 
-// TakeAbandoned returns the next run abandoned because a new run started before
-// it closed. Runs abandoned by Close or CheckInactivity are returned by those
-// methods instead. Call until it returns nil.
+// TakeAbandoned returns the next run the log itself ended without success: a
+// new CHALLENGE_MODE_START before it closed, or a failed CHALLENGE_MODE_END.
+// Runs abandoned by Close or CheckInactivity are returned by those methods
+// instead. Call until it returns nil.
 func (m *Manager) TakeAbandoned() *RunSnapshot {
 	if len(m.superseded) == 0 {
 		return nil
@@ -222,6 +231,13 @@ func (m *Manager) observeEnd(event parser.Event) {
 
 	m.current.LastActivity = m.now()
 	if !payload.Success {
+		// A failed END with a keystone level ends the key (abandoned or
+		// depleted). Leaving the run active would bind every later death,
+		// in town or another instance, to this run. It is queued like a
+		// superseded run so capture persists it as abandoned.
+		if abandoned := m.closeAsAbandoned(); abandoned != nil {
+			m.superseded = append(m.superseded, *abandoned)
+		}
 		return
 	}
 
@@ -246,28 +262,15 @@ func isTerminal(state RunState) bool {
 	return state == RunStateCompleted || state == RunStateAbandoned
 }
 
+// parseInt64 parses a base-10 integer field with overflow checking. A leading
+// plus sign is rejected, as the previous hand-rolled parser did.
 func parseInt64(raw string) (int64, bool) {
-	if raw == "" {
+	if strings.HasPrefix(raw, "+") {
 		return 0, false
 	}
-	var negative bool
-	if raw[0] == '-' {
-		negative = true
-		raw = raw[1:]
-	}
-	if raw == "" {
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
 		return 0, false
-	}
-	var value int64
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if ch < '0' || ch > '9' {
-			return 0, false
-		}
-		value = value*10 + int64(ch-'0')
-	}
-	if negative {
-		value = -value
 	}
 	return value, true
 }

@@ -3,13 +3,19 @@ package detection
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/parser"
 )
 
 const (
 	defaultDamageCapacity = 32
-	defaultLookbackLines  = 500
+	// defaultLookbackWindow bounds cause lookback by log time. A line-count
+	// bound alone can be well under a second in a heavy advanced-logging pull.
+	defaultLookbackWindow = 10 * time.Second
+	// defaultLookbackLines is the fallback bound when either timestamp does
+	// not parse.
+	defaultLookbackLines = 500
 )
 
 type damageBuffer struct {
@@ -36,19 +42,24 @@ func (b *damageBuffer) add(hit DamageHit) {
 	b.entries = append(b.entries, hit)
 }
 
-func (b *damageBuffer) snapshotBefore(lineNumber int) []DamageHit {
+func (b *damageBuffer) snapshotBefore(lineNumber int, diedAt time.Time) []DamageHit {
 	if len(b.entries) == 0 {
 		return nil
 	}
 	out := make([]DamageHit, 0, len(b.entries))
 	for i := len(b.entries) - 1; i >= 0; i-- {
-		if b.entries[i].LineNumber >= lineNumber {
+		hit := b.entries[i]
+		if hit.LineNumber >= lineNumber {
 			continue
 		}
-		if lineNumber-b.entries[i].LineNumber > defaultLookbackLines {
+		if !diedAt.IsZero() && !hit.At.IsZero() {
+			if diedAt.Sub(hit.At) > defaultLookbackWindow {
+				break
+			}
+		} else if lineNumber-hit.LineNumber > defaultLookbackLines {
 			break
 		}
-		out = append(out, b.entries[i])
+		out = append(out, hit)
 	}
 	return out
 }
@@ -57,16 +68,34 @@ func extractDamageHit(event parser.Event) (DamageHit, bool) {
 	if event.Common == nil {
 		return DamageHit{}, false
 	}
+	var hit DamageHit
+	var ok bool
 	switch event.EventType {
 	case "SPELL_DAMAGE", "SPELL_PERIODIC_DAMAGE", "RANGE_DAMAGE":
-		return hitFromSpellDamage(event)
+		hit, ok = hitFromSpellDamage(event)
 	case "SWING_DAMAGE":
-		return hitFromSwingDamage(event)
+		hit, ok = hitFromSwingDamage(event)
 	case "ENVIRONMENTAL_DAMAGE":
-		return hitFromEnvironmentalDamage(event)
-	default:
+		hit, ok = hitFromEnvironmentalDamage(event)
+	}
+	if !ok {
 		return DamageHit{}, false
 	}
+	return detachHit(hit), true
+}
+
+// detachHit clones the strings a buffered hit keeps. Parsed fields are
+// substrings of the raw line, so without this every buffered hit would pin
+// whole log lines in memory. It also parses the log time for lookback.
+func detachHit(hit DamageHit) DamageHit {
+	hit.At, _ = parser.TryParseEnvelopeTimestamp(hit.Timestamp)
+	hit.Timestamp = strings.Clone(hit.Timestamp)
+	hit.EventType = strings.Clone(hit.EventType)
+	hit.SourceGUID = strings.Clone(hit.SourceGUID)
+	hit.SourceName = strings.Clone(hit.SourceName)
+	hit.SpellName = strings.Clone(hit.SpellName)
+	hit.EnvironmentalType = strings.Clone(hit.EnvironmentalType)
+	return hit
 }
 
 func hitFromSpellDamage(event parser.Event) (DamageHit, bool) {

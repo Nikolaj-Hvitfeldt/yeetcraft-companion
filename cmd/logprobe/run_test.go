@@ -294,7 +294,7 @@ func TestRunDeathReport(t *testing.T) {
 	out := stdout.String()
 	for _, want := range []string{
 		"player_deaths: 1",
-		"death_1_victim_guid: Player-9999-00000004",
+		"death_1_victim_guid: Player-<redacted>-0004",
 		"death_1_encounter_id: 990001",
 		"death_1_cause_1_spell_id: 900003",
 		"death_1_cause_1_confidence: high",
@@ -384,5 +384,36 @@ func TestRunDeathOutputNeverPrintsRedactedFields(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// C3-06: GUIDs are redacted by default, including in track-all diagnostic
+// mode, and shown only with --show-guids.
+func TestRunDeathReportGUIDRedaction(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		want      string
+		forbidden string
+	}{
+		{"track-all redacts", []string{"--track-all-diagnostic"}, "death_1_victim_guid: Player-<redacted>-0004", "Player-9999-00000004"},
+		{"tracked guid redacts", []string{"--track-guid", "Player-9999-00000004"}, "death_1_victim_guid: Player-<redacted>-0004", "Player-9999-00000004"},
+		{"show-guids prints", []string{"--track-all-diagnostic", "--show-guids"}, "death_1_victim_guid: Player-9999-00000004", "<redacted>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"--file", fixturePath("boss-context-death.txt"), "--deaths"}, tt.args...)
+			if exit := run(args, &stdout, &stderr); exit != exitOK {
+				t.Fatalf("exit = %d; stderr=%q", exit, stderr.String())
+			}
+			out := stdout.String()
+			if !strings.Contains(out, tt.want) || strings.Contains(out, tt.forbidden) {
+				t.Fatalf("stdout = %q, want %q and not %q", out, tt.want, tt.forbidden)
+			}
+		})
+	}
+	if got := redactGUID("nonsense"); got != "<redacted>" {
+		t.Fatalf("redactGUID(nonsense) = %q", got)
 	}
 }

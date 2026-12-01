@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/parser"
@@ -44,7 +45,8 @@ type UntrackedDeath struct {
 	Run        RunContext
 }
 
-// UntrackedDeaths returns untracked deaths observed during runs, in order.
+// UntrackedDeaths returns untracked deaths observed during runs and not yet
+// released, in order.
 func (t *Tracker) UntrackedDeaths() []UntrackedDeath {
 	if len(t.untracked) == 0 {
 		return nil
@@ -52,6 +54,12 @@ func (t *Tracker) UntrackedDeaths() []UntrackedDeath {
 	out := make([]UntrackedDeath, len(t.untracked))
 	copy(out, t.untracked)
 	return out
+}
+
+// ReleaseUntrackedDeaths drops the first n untracked deaths, which the caller
+// has persisted, so a long-running process does not keep them forever.
+func (t *Tracker) ReleaseUntrackedDeaths(n int) {
+	t.untracked = releasePrefix(t.untracked, n)
 }
 
 // NewTracker returns a tracker that records deaths only for the listed player GUIDs.
@@ -93,7 +101,14 @@ func NewDiagnosticTracker(logTimezone *time.Location) *Tracker {
 // Observe ingests one parsed event.
 func (t *Tracker) Observe(event parser.Event) error {
 	if event.Kind == parser.KindMetadata {
-		t.run.observe(event, t.logTimezone)
+		if t.run.observe(event, t.logTimezone) {
+			// START or END is a run boundary: a boss encounter, ordinals,
+			// and (on START) pre-key damage do not carry across it.
+			t.endRunScopedState()
+			if event.EventType == "CHALLENGE_MODE_START" {
+				clear(t.buffers)
+			}
+		}
 		t.encounter.observe(event)
 		return nil
 	}
@@ -102,7 +117,9 @@ func (t *Tracker) Observe(event parser.Event) error {
 	}
 	if hit, ok := extractDamageHit(event); ok {
 		dest := event.Common.DestGUID
-		if !isPlayerGUID(dest) {
+		// Only tracked players need cause evidence; buffering every player
+		// in a city or battleground would grow without bound.
+		if !isPlayerGUID(dest) || !t.tracks(dest) {
 			return nil
 		}
 		buf := t.bufferFor(dest)
@@ -114,7 +131,7 @@ func (t *Tracker) Observe(event parser.Event) error {
 	return nil
 }
 
-// Deaths returns accumulated candidates in encounter order.
+// Deaths returns accumulated candidates not yet released, in encounter order.
 func (t *Tracker) Deaths() []DeathCandidate {
 	if len(t.deaths) == 0 {
 		return nil
@@ -124,11 +141,30 @@ func (t *Tracker) Deaths() []DeathCandidate {
 	return out
 }
 
+// ReleaseDeaths drops the first n candidates, which the caller has persisted,
+// so a long-running process does not keep or re-copy them on every poll.
+func (t *Tracker) ReleaseDeaths(n int) {
+	t.deaths = releasePrefix(t.deaths, n)
+}
+
+// releasePrefix drops the first n elements without pinning the old array.
+func releasePrefix[T any](s []T, n int) []T {
+	if n <= 0 {
+		return s
+	}
+	if n >= len(s) {
+		return nil
+	}
+	rest := make([]T, len(s)-n)
+	copy(rest, s[n:])
+	return rest
+}
+
 func (t *Tracker) bufferFor(guid string) *damageBuffer {
 	buf, ok := t.buffers[guid]
 	if !ok {
 		buf = newDamageBuffer(defaultDamageCapacity)
-		t.buffers[guid] = buf
+		t.buffers[strings.Clone(guid)] = buf
 	}
 	return buf
 }
@@ -148,8 +184,11 @@ func (t *Tracker) observeDeath(event parser.Event) {
 		}
 		return
 	}
+	// Kept strings are cloned so they do not pin the whole raw log line.
+	victim = strings.Clone(victim)
+	timestamp := strings.Clone(event.Envelope.Raw)
 
-	deathRes := parser.ResolveCanonicalInstant(event.Envelope.Raw, t.logTimezone)
+	deathRes := parser.ResolveCanonicalInstant(timestamp, t.logTimezone)
 	runCtx := t.run.context()
 
 	hold := DeathHoldNone
@@ -157,16 +196,17 @@ func (t *Tracker) observeDeath(event parser.Event) {
 		hold = DeathHoldRunContextIncomplete
 	}
 
+	diedAt, _ := parser.TryParseEnvelopeTimestamp(timestamp)
 	candidate := DeathCandidate{
 		LineNumber:       event.LineNumber,
-		Timestamp:        event.Envelope.Raw,
+		Timestamp:        timestamp,
 		DeathInstant:     deathRes.Canonical,
 		DeathInstantHold: deathRes.HoldReason,
 		HoldReason:       hold,
 		VictimGUID:       victim,
 		Run:              runCtx,
 		Encounter:        t.encounter.context(),
-		Causes:           rankCauses(t.damageBeforeDeath(victim, event.LineNumber)),
+		Causes:           rankCauses(t.damageBeforeDeath(victim, event.LineNumber, diedAt)),
 	}
 
 	if hold == DeathHoldNone && deathRes.HoldReason == "" && t.run.hasCompleteStart() {
@@ -183,9 +223,9 @@ func (t *Tracker) observeDeath(event parser.Event) {
 	t.deaths = append(t.deaths, candidate)
 }
 
-func (t *Tracker) damageBeforeDeath(victim string, lineNumber int) []DamageHit {
+func (t *Tracker) damageBeforeDeath(victim string, lineNumber int, diedAt time.Time) []DamageHit {
 	if buf := t.buffers[victim]; buf != nil {
-		return buf.snapshotBefore(lineNumber)
+		return buf.snapshotBefore(lineNumber, diedAt)
 	}
 	return nil
 }

@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/config"
@@ -41,19 +41,32 @@ type captureOptions struct {
 	UploadTuning *uploader.Config
 }
 
+// followCheckInterval throttles the Logs-folder listing that looks for a newer
+// combat-log file while the current one is idle.
+const followCheckInterval = 2 * time.Second
+
 type captureService struct {
-	cfg                config.Config
-	db                 *storage.DB
-	tracker            *detection.Tracker
-	session            *session.Manager
-	watcher            *logwatcher.Watcher
-	persistedDeaths    int
-	persistedUntracked int
-	lastPersistedRun   string
-	heldSeen           map[string]int
+	cfg              config.Config
+	db               *storage.DB
+	tracker          *detection.Tracker
+	session          *session.Manager
+	watcher          *logwatcher.Watcher
+	lastPersistedRun string
+	heldSeen         map[string]int
+	// followEvery is the minimum time between checks for a newer combat log;
+	// zero checks on every idle poll (--once).
+	followEvery     time.Duration
+	lastFollowCheck time.Time
 }
 
 func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int {
+	// time.NewTicker panics on a non-positive interval; refuse before any
+	// configuration is loaded or anything is written.
+	if !opts.Once && opts.PollInterval <= 0 {
+		fmt.Fprintf(stderr, "poll interval: must be positive, got %s\n", opts.PollInterval)
+		return exitFailure
+	}
+
 	cfg, err := config.Load(opts.Lookup)
 	if err != nil {
 		writeConfigError(stderr, err)
@@ -97,24 +110,18 @@ func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int 
 		return exitFailure
 	}
 
-	identity, _, err := logwatcher.ResolveIdentity(opts.LogFile)
-	if err != nil {
-		fmt.Fprintf(stderr, "resolve combat log identity: %v\n", err)
-		return exitFailure
-	}
-
-	committed, err := loadCommittedOffset(ctx, db, opts.LogFile, identity)
-	if err != nil {
-		fmt.Fprintf(stderr, "load file offset: %v\n", err)
-		return exitFailure
-	}
-
 	service := &captureService{
 		cfg:     cfg,
 		db:      db,
 		tracker: tracker,
 		session: sessionMgr,
-		watcher: logwatcher.New(opts.LogFile, committed, identity),
+	}
+	if !opts.Once {
+		service.followEvery = followCheckInterval
+	}
+	if err := service.openLog(ctx, opts.LogFile); err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return exitFailure
 	}
 
 	up, err := newUploader(db, uploadCfg, cfg.InstallationID, opts.UploadTuning, stderr)
@@ -130,6 +137,9 @@ func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int 
 
 	if opts.Once {
 		if err := service.pollOnce(ctx); err != nil {
+			if shutdownRequested(ctx, err) {
+				return exitOK
+			}
 			fmt.Fprintf(stderr, "capture poll: %v\n", err)
 			return exitFailure
 		}
@@ -168,54 +178,147 @@ func runCapture(ctx context.Context, opts captureOptions, stderr io.Writer) int 
 	for {
 		select {
 		case <-ctx.Done():
-			if closed := service.session.Close(); closed != nil {
-				if err := service.persistRunClosure(ctx, closed, storage.RunStatusAbandoned); err != nil {
-					fmt.Fprintf(stderr, "close run: %v\n", err)
-					return exitFailure
-				}
-			}
+			// Shutdown (Ctrl+C, SIGTERM, closing the console) is not the end of
+			// a key: the active run stays active so a restart mid-key re-binds
+			// later deaths to it. The inactivity timeout or the next
+			// CHALLENGE_MODE_START closes it if the key really ended.
 			return exitOK
 		case <-ticker.C:
-			if err := service.pollOnce(ctx); err != nil {
-				fmt.Fprintf(stderr, "capture poll: %v\n", err)
+			if err := service.tick(ctx); err != nil {
+				if shutdownRequested(ctx, err) {
+					return exitOK
+				}
+				fmt.Fprintf(stderr, "%v\n", err)
 				return exitFailure
-			}
-			if abandoned := service.session.CheckInactivity(); abandoned != nil {
-				if err := service.persistRunClosure(ctx, abandoned, storage.RunStatusAbandoned); err != nil {
-					fmt.Fprintf(stderr, "abandon run: %v\n", err)
-					return exitFailure
-				}
-			}
-			if completed := service.session.TakeCompleted(); completed != nil {
-				if err := service.persistRunClosure(ctx, completed, storage.RunStatusCompleted); err != nil {
-					fmt.Fprintf(stderr, "complete run: %v\n", err)
-					return exitFailure
-				}
 			}
 		}
 	}
 }
 
-func (s *captureService) pollOnce(ctx context.Context) error {
-	result, err := s.watcher.Poll(ctx, func(event parser.Event) error {
-		s.session.Observe(event, s.cfg.LogTimezone)
-		return s.tracker.Observe(event)
-	})
-	if err != nil {
-		return err
-	}
+// shutdownRequested reports whether err is only the cancellation of ctx by
+// shutdown. Every write is a single transaction, so nothing is half-done.
+func shutdownRequested(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && errors.Is(err, context.Canceled)
+}
 
-	if err := s.persistPoll(ctx, result); err != nil {
-		return err
+// tick runs one continuous-mode iteration: poll, then close runs the session
+// ended by inactivity or by the log.
+func (s *captureService) tick(ctx context.Context) error {
+	if err := s.pollOnce(ctx); err != nil {
+		return fmt.Errorf("capture poll: %w", err)
 	}
-	s.watcher.AckCommitted(result.Committed)
-	if err := s.persistSupersededRuns(ctx); err != nil {
-		return err
+	if abandoned := s.session.CheckInactivity(); abandoned != nil {
+		s.tracker.EndRun()
+		if err := s.persistRunClosure(ctx, abandoned, storage.RunStatusAbandoned); err != nil {
+			return fmt.Errorf("abandon run: %w", err)
+		}
 	}
 	if completed := s.session.TakeCompleted(); completed != nil {
-		return s.persistRunClosure(ctx, completed, storage.RunStatusCompleted)
+		if err := s.persistRunClosure(ctx, completed, storage.RunStatusCompleted); err != nil {
+			return fmt.Errorf("complete run: %w", err)
+		}
 	}
 	return nil
+}
+
+// observe feeds one event to both state machines. session.Manager owns the
+// run lifecycle; the tracker follows it, so a run the session closed (by a
+// failed END, inactivity, or a superseding START) can never keep binding
+// deaths in the tracker.
+func (s *captureService) observe(event parser.Event) error {
+	s.session.Observe(event, s.cfg.LogTimezone)
+	if !s.session.HasRun() {
+		s.tracker.EndRun()
+	}
+	return s.tracker.Observe(event)
+}
+
+func (s *captureService) pollOnce(ctx context.Context) error {
+	for {
+		result, err := s.watcher.Poll(ctx, s.observe)
+		if err != nil {
+			// The followed log was deleted (for example the Logs folder was
+			// cleaned up). Move on to a newer log instead of stopping.
+			if errors.Is(err, fs.ErrNotExist) {
+				if switched, followErr := s.switchToNewerLog(ctx); followErr == nil && switched {
+					continue
+				}
+			}
+			return err
+		}
+
+		if err := s.persistPoll(ctx, result); err != nil {
+			return err
+		}
+		s.watcher.AckCommitted(result.Committed)
+		if err := s.persistSupersededRuns(ctx); err != nil {
+			return err
+		}
+		if completed := s.session.TakeCompleted(); completed != nil {
+			if err := s.persistRunClosure(ctx, completed, storage.RunStatusCompleted); err != nil {
+				return err
+			}
+		}
+
+		// Poll reads to the end of the file as it was when polled. In
+		// continuous mode a file is also left only after an idle poll, so
+		// bytes WoW was still flushing to the old log are not missed. --once
+		// follows straight away; each switch is to a strictly newer file, so
+		// the loop ends.
+		if s.followEvery > 0 && (result.Summary.BytesConsumed > 0 || result.Truncated || result.Replaced) {
+			return nil
+		}
+		switched, err := s.followNewerLog(ctx)
+		if err != nil || !switched {
+			return err
+		}
+	}
+}
+
+// openLog points capture at path, resuming from its committed offset and
+// restoring the persisted head fingerprint so a rewrite while the companion
+// was stopped is detected.
+func (s *captureService) openLog(ctx context.Context, path string) error {
+	identity, _, err := logwatcher.ResolveIdentity(path)
+	if err != nil {
+		return fmt.Errorf("resolve combat log identity: %w", err)
+	}
+	committed, storedHead, err := loadCommittedOffset(ctx, s.db, path, identity)
+	if err != nil {
+		return fmt.Errorf("load file offset: %w", err)
+	}
+	watcher := logwatcher.New(path, committed, identity.WithPersistedHead(storedHead))
+	watcher.OnReset = s.tracker.ResetFileState
+	s.watcher = watcher
+	return nil
+}
+
+// followNewerLog switches to a newer WoWCombatLog*.txt in the same folder.
+// Retail starts a new file each time logging is turned on (assumption, see
+// logwatcher.IsCombatLogName), so without this capture would keep polling a
+// file WoW no longer writes. The active run carries over: a /combatlog toggle
+// mid-key does not end the key.
+func (s *captureService) followNewerLog(ctx context.Context) (bool, error) {
+	now := time.Now()
+	if s.followEvery > 0 && now.Sub(s.lastFollowCheck) < s.followEvery {
+		return false, nil
+	}
+	s.lastFollowCheck = now
+	return s.switchToNewerLog(ctx)
+}
+
+// switchToNewerLog switches to a newer combat log now, without throttling.
+func (s *captureService) switchToNewerLog(ctx context.Context) (bool, error) {
+	next, ok, err := logwatcher.NewerCombatLog(s.watcher.Path)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := s.openLog(ctx, next); err != nil {
+		return false, err
+	}
+	// Line numbers restart in the new file.
+	s.tracker.ResetFileState()
+	return true, nil
 }
 
 // persistSupersededRuns closes runs that a later CHALLENGE_MODE_START replaced
@@ -233,10 +336,10 @@ func (s *captureService) persistSupersededRuns(ctx context.Context) error {
 }
 
 func (s *captureService) persistPoll(ctx context.Context, result logwatcher.PollResult) error {
-	deaths := s.tracker.Deaths()
-	newDeaths := deaths[s.persistedDeaths:]
-	untracked := s.tracker.UntrackedDeaths()
-	newUntracked := untracked[s.persistedUntracked:]
+	// The tracker holds only candidates not yet persisted; they are released
+	// after the commit so a long-running process does not keep them.
+	newDeaths := s.tracker.Deaths()
+	newUntracked := s.tracker.UntrackedDeaths()
 
 	if result.Summary.BytesConsumed == 0 && result.Summary.LinesComplete == 0 && len(newDeaths) == 0 && len(newUntracked) == 0 {
 		return nil
@@ -256,6 +359,7 @@ func (s *captureService) persistPoll(ctx context.Context, result logwatcher.Poll
 		PartialLine:     result.Committed.PartialLine,
 		ParserStateJSON: parserStateJSON,
 		LineNumber:      result.Committed.LineNumber,
+		HeadFingerprint: s.watcher.Identity().PersistedHead(),
 	}
 
 	runsByID := make(map[string]storage.RunInput)
@@ -330,8 +434,8 @@ func (s *captureService) persistPoll(ctx context.Context, result logwatcher.Poll
 	}); err != nil {
 		return err
 	}
-	s.persistedDeaths = len(deaths)
-	s.persistedUntracked = len(untracked)
+	s.tracker.ReleaseDeaths(len(newDeaths))
+	s.tracker.ReleaseUntrackedDeaths(len(newUntracked))
 	return nil
 }
 
@@ -534,18 +638,20 @@ func restoreActiveRun(ctx context.Context, db *storage.DB, sessionMgr *session.M
 	return nil
 }
 
-func loadCommittedOffset(ctx context.Context, db *storage.DB, path string, identity logwatcher.Identity) (logwatcher.CommittedOffset, error) {
+// loadCommittedOffset returns the committed offset for path and the head
+// fingerprint stored with it (empty when none was persisted).
+func loadCommittedOffset(ctx context.Context, db *storage.DB, path string, identity logwatcher.Identity) (logwatcher.CommittedOffset, string, error) {
 	state, err := db.GetFileState(ctx, path, identity.StorageKey())
 	if err != nil {
-		return logwatcher.CommittedOffset{}, err
+		return logwatcher.CommittedOffset{}, "", err
 	}
 	if state == nil {
-		return logwatcher.ResetOffset(0), nil
+		return logwatcher.ResetOffset(0), "", nil
 	}
 
 	parserState, err := parser.DecodeParserState(state.ParserStateJSON)
 	if err != nil {
-		return logwatcher.CommittedOffset{}, err
+		return logwatcher.CommittedOffset{}, "", err
 	}
 	return logwatcher.CommittedOffset{
 		Generation:  state.Generation,
@@ -553,7 +659,7 @@ func loadCommittedOffset(ctx context.Context, db *storage.DB, path string, ident
 		PartialLine: state.PartialLine,
 		LineNumber:  state.LineNumber,
 		ParserState: parserState,
-	}, nil
+	}, state.HeadFingerprint, nil
 }
 
 func writeConfigError(w io.Writer, err error) {
@@ -579,16 +685,39 @@ func parseDurationFlag(raw string, fallback time.Duration) (time.Duration, error
 	return time.ParseDuration(raw)
 }
 
+// parsePollInterval accepts a Go duration ("250ms", "1s", "1h") or, for
+// compatibility, a bare number of milliseconds. The result must be positive:
+// time.NewTicker panics on zero or a negative interval.
 func parsePollInterval(raw string) (time.Duration, error) {
 	if raw == "" {
 		return defaultPollInterval, nil
 	}
-	if strings.HasSuffix(raw, "ms") || strings.HasSuffix(raw, "s") || strings.HasSuffix(raw, "m") {
-		return time.ParseDuration(raw)
-	}
-	ms, err := strconv.Atoi(raw)
+	interval, err := time.ParseDuration(raw)
 	if err != nil {
-		return 0, fmt.Errorf("invalid poll interval %q", raw)
+		ms, atoiErr := strconv.Atoi(raw)
+		if atoiErr != nil {
+			return 0, fmt.Errorf("invalid poll interval %q (use a duration such as 250ms or 1s)", raw)
+		}
+		// ParseDuration rejects values that overflow, unlike a plain multiply.
+		if interval, err = time.ParseDuration(strconv.Itoa(ms) + "ms"); err != nil {
+			return 0, fmt.Errorf("invalid poll interval %q: %w", raw, err)
+		}
 	}
-	return time.Duration(ms) * time.Millisecond, nil
+	if interval <= 0 {
+		return 0, fmt.Errorf("poll interval must be positive, got %q", raw)
+	}
+	return interval, nil
+}
+
+// parseInactivityTimeout parses --inactivity-timeout and rejects zero or a
+// negative value instead of silently falling back to the default.
+func parseInactivityTimeout(raw string) (time.Duration, error) {
+	timeout, err := parseDurationFlag(raw, session.DefaultInactivityTimeout)
+	if err != nil {
+		return 0, err
+	}
+	if timeout <= 0 {
+		return 0, fmt.Errorf("must be positive, got %q", raw)
+	}
+	return timeout, nil
 }

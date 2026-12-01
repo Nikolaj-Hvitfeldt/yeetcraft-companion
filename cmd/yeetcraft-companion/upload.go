@@ -265,6 +265,9 @@ func writeStatus(ctx context.Context, w io.Writer, db *storage.DB, dbPath string
 	fmt.Fprintf(w, "  runs:                 %d (active: %s)\n", capture.Runs, active)
 	fmt.Fprintf(w, "  untracked deaths:     %d in runs (party members not in YEETCRAFT_TRACKED_GUIDS; counted, not stored)\n", capture.UntrackedDeaths)
 	fmt.Fprintf(w, "  last capture commit:  %s\n", formatOptionalTime(capture.LastCommitAt, "never"))
+	if err := writeLogStatus(ctx, w, db); err != nil {
+		return err
+	}
 
 	if err := writeReviewStatus(ctx, w, db); err != nil {
 		return err

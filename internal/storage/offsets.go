@@ -18,6 +18,39 @@ type FileState struct {
 	// LineNumber is the parser's line counter at ByteOffset. It is persisted
 	// so line-derived local IDs stay stable when capture resumes.
 	LineNumber int
+	// HeadFingerprint is the SHA-256 of the file's first 4096 bytes, or empty
+	// while the file is shorter than that. It detects in-place rewrites on
+	// restart.
+	HeadFingerprint string
+}
+
+// GetLatestFileState returns the most recently committed file state, or nil
+// when nothing has been captured yet. Status uses it to report the log that
+// capture is currently following.
+func (db *DB) GetLatestFileState(ctx context.Context) (*FileState, error) {
+	row := db.sql.QueryRowContext(ctx, `
+		SELECT path, file_identity, generation, byte_offset, partial_line, parser_state_json, line_number, head_fingerprint
+		FROM files
+		ORDER BY julianday(updated_at) DESC, id DESC
+		LIMIT 1
+	`)
+	var state FileState
+	if err := row.Scan(
+		&state.Path,
+		&state.FileIdentity,
+		&state.Generation,
+		&state.ByteOffset,
+		&state.PartialLine,
+		&state.ParserStateJSON,
+		&state.LineNumber,
+		&state.HeadFingerprint,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get latest file state: %w", err)
+	}
+	return &state, nil
 }
 
 // CommitInput atomically persists runs, events, causes, and the file offset derived from those bytes.
@@ -64,7 +97,7 @@ func (db *DB) BeginTx(ctx context.Context) (*sql.Tx, error) {
 // GetFileState returns the latest committed file state for path and identity.
 func (db *DB) GetFileState(ctx context.Context, path, fileIdentity string) (*FileState, error) {
 	row := db.sql.QueryRowContext(ctx, `
-		SELECT path, file_identity, generation, byte_offset, partial_line, parser_state_json, line_number
+		SELECT path, file_identity, generation, byte_offset, partial_line, parser_state_json, line_number, head_fingerprint
 		FROM files
 		WHERE path = ? AND file_identity = ?
 		ORDER BY generation DESC
@@ -80,6 +113,7 @@ func (db *DB) GetFileState(ctx context.Context, path, fileIdentity string) (*Fil
 		&state.PartialLine,
 		&state.ParserStateJSON,
 		&state.LineNumber,
+		&state.HeadFingerprint,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -155,14 +189,15 @@ func upsertFileStateTx(ctx context.Context, tx *sql.Tx, state FileState) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO files(
-			path, file_identity, generation, byte_offset, partial_line, parser_state_json, updated_at, line_number
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			path, file_identity, generation, byte_offset, partial_line, parser_state_json, updated_at, line_number, head_fingerprint
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path, file_identity, generation) DO UPDATE SET
 			byte_offset = excluded.byte_offset,
 			partial_line = excluded.partial_line,
 			parser_state_json = excluded.parser_state_json,
 			updated_at = excluded.updated_at,
-			line_number = excluded.line_number
+			line_number = excluded.line_number,
+			head_fingerprint = excluded.head_fingerprint
 	`,
 		state.Path,
 		state.FileIdentity,
@@ -172,6 +207,7 @@ func upsertFileStateTx(ctx context.Context, tx *sql.Tx, state FileState) error {
 		state.ParserStateJSON,
 		now,
 		state.LineNumber,
+		state.HeadFingerprint,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert file state: %w", err)

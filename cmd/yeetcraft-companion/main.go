@@ -72,7 +72,7 @@ func run(args []string, stderr *os.File) int {
 		fmt.Fprintf(stderr, "poll interval: %v\n", err)
 		return exitFailure
 	}
-	inactivity, err := parseDurationFlag(*inactivityTimeout, session.DefaultInactivityTimeout)
+	inactivity, err := parseInactivityTimeout(*inactivityTimeout)
 	if err != nil {
 		fmt.Fprintf(stderr, "inactivity timeout: %v\n", err)
 		return exitFailure
