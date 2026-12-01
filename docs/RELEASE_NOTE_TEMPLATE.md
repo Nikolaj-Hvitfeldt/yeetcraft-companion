@@ -43,4 +43,5 @@ Checklist before publishing:
 - [ ] `scripts/verify.ps1` and the Desktop build workflow are green on the tag.
 - [ ] Upgrade from the previous release tested with pending uploads and an
       active or abandoned run (plan §13).
-- [ ] Clean-machine install checked ([PHASE_6_DESKTOP.md](PHASE_6_DESKTOP.md#clean-machine-test-exit-criterion-still-open)).
+- [ ] Clean-machine install checked, once the installer is shared beyond the
+      owner's PC ([PHASE_6_DESKTOP.md](PHASE_6_DESKTOP.md#clean-machine-test-waived-for-now)).
