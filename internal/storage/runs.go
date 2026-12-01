@@ -70,26 +70,6 @@ func (db *DB) GetActiveRun(ctx context.Context) (*RunRecord, error) {
 	return scanRun(row)
 }
 
-// UpdateRunStatus sets the terminal or transitional status for a persisted run.
-func (db *DB) UpdateRunStatus(ctx context.Context, clientRunID, status string, endedAt time.Time) error {
-	result, err := db.sql.ExecContext(ctx, `
-		UPDATE runs
-		SET status = ?, ended_at = ?
-		WHERE client_run_id = ?
-	`, status, endedAt.UTC().Format(time.RFC3339Nano), clientRunID)
-	if err != nil {
-		return fmt.Errorf("update run status: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("update run status rows affected: %w", err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("update run status: run %q not found", clientRunID)
-	}
-	return nil
-}
-
 // CloseRun records a terminal status for a run, inserting it first when capture
 // never committed the run while it was active.
 func (db *DB) CloseRun(ctx context.Context, input RunInput, status string, endedAt time.Time) error {

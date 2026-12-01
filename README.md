@@ -14,16 +14,17 @@ Yeetcraft is a season-aware Hall of Shame for tracking Mythic+ deaths and yeets.
 These are **separate products**:
 
 - This repository does **not** import Yeetcraft Go packages or depend on Yeetcraft source, PostgreSQL, or build artifacts at runtime.
-- During development, the sibling `Yeetcraft` checkout may be opened in the same Cursor workspace **for reference only** (architecture, auth patterns, data model). It is read-only unless a task explicitly grants write access.
-- Runtime communication will use a **versioned HTTP API** defined and owned by the Yeetcraft repository. No API implementation or contract generation is part of the companion bootstrap.
+- During development, the sibling `Yeetcraft` checkout may be opened in the same workspace **for reference only** (architecture, auth patterns, data model). It is read-only unless a task explicitly grants write access.
+- Runtime communication uses the **versioned companion ingest API (v1)**, whose contract Yeetcraft owns at [`contracts/companion/v1/`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/tree/dev/contracts/companion/v1). Yeetcraft implemented it in its Phase 3.
 
 ## Current status
 
 **Phase 0 was accepted for MVP progression on 2026-09-18. Phase 1 contract
-review merged. Phase 2 headless capture and Phase 4 (upload queue) are merged
-to `dev`; the uploader was verified end to end against the Yeetcraft Phase 3
-backend locally. Phase 5 companion local review is implemented on
-`claude/phase-5-companion-review-df6181`.** The repository contains a bounded streaming V22 parser, source-backed
+review merged. Phase 2 (headless capture), Phase 4 (upload queue), and Phase 5
+(companion local review) are merged to `dev`, followed by the 2026-12 review
+fixes ([docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md)). The
+uploader was verified end to end against Yeetcraft's Phase 3 ingest on a local
+server.** The repository contains a bounded streaming V22 parser, source-backed
 typed parsing for selected damage and metadata events, fail-closed tracked-character
 configuration, death detection with contract ID recipes, local SQLite persistence,
 combat-log tailing with restart/truncation/rotation handling, the headless
@@ -45,7 +46,8 @@ not an MVP gate.
 - File watching / resume (`internal/logwatcher`)
 - Headless capture command (`cmd/yeetcraft-companion --log-file <path> [--once]`);
   it follows a newer `WoWCombatLog*.txt` in the same folder once the current
-  log is read (see [docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md))
+  log is read, and skips (and counts) lines over 256 KiB instead of stopping
+  (see [docs/CAPTURE_REVIEW_FIXES.md](docs/CAPTURE_REVIEW_FIXES.md))
 
 **Implemented (Phase 4, see [docs/PHASE_4_UPLOAD_QUEUE.md](docs/PHASE_4_UPLOAD_QUEUE.md)):**
 
@@ -62,7 +64,9 @@ not an MVP gate.
 
 **Not implemented yet:**
 
-- Run against the deployed (Render) Yeetcraft backend
+- Run against the deployed (Render) Yeetcraft backend. Yeetcraft keeps
+  companion writes off in production until its ingest migration is applied to
+  the hosted database.
 - Wails desktop shell (Phase 6)
 - WoW addon integration (deferred)
 
@@ -75,7 +79,7 @@ See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the phased ro
 
 ## Prerequisites
 
-- Go 1.22 or later
+- Go 1.25 or later (the version in `go.mod`)
 
 ## Build and run
 
@@ -96,6 +100,13 @@ For a single poll (tests and debugging):
 
 Without `--log-file`, the command prints usage and exits non-zero. Production
 capture requires tracked GUID configuration and fails closed when it is missing.
+Other capture flags: `--db-path` (default `COMPANION_DB_PATH` or
+`./data/companion.db`), `--poll-interval` (default 250ms),
+`--inactivity-timeout` (default 30m), and `--version`. Run with `-h` for the
+full usage, including the subcommands.
+
+Point `--log-file` at a `WoWCombatLog*.txt` file in the WoW `Logs` folder. Only
+then does capture follow newer combat-log files in that folder.
 
 ### Upload to Yeetcraft
 
@@ -118,21 +129,20 @@ export COMPANION_API_KEY=<companion key>
 Keep the key file outside the repository, for example
 `%LOCALAPPDATA%\yeetcraft-companion\companion-api-key.txt`, and point
 `COMPANION_API_KEY_FILE` at it. `.gitignore` also ignores `*api-key*.txt`,
-`*api_key*.txt`, `*apikey*.txt` and `*.secret` as a backstop.
+`*api_key*.txt`, `*apikey*.txt` and `*.secret` as a backstop. The file holds the
+key on one line, saved as ASCII or UTF-8. A UTF-16 file is rejected, and Windows
+PowerShell 5.1 `>` and `Out-File` write UTF-16, so use
+`Set-Content -Encoding ascii`. The key itself must be at least 32 printable ASCII
+characters. Full credential rules:
+[docs/PHASE_4_UPLOAD_QUEUE.md](docs/PHASE_4_UPLOAD_QUEUE.md#credential-and-privacy).
 
 ### One installation per tracked character
 
 Run **one companion installation per tracked character**: each GUID should
-appear in exactly one installation's `YEETCRAFT_TRACKED_GUIDS`. Normally each
-player runs the companion on their own PC and tracks only their own
-character(s).
-
-Why: the run and event IDs (`clientRunId`, `clientEventId`) hash the key-start
-and death instants read from that PC's combat log, which uses the PC's local
-clock and `WOW_LOG_TIMEZONE`. Two PCs that log the same key a few milliseconds
-apart produce different IDs, and Yeetcraft deduplicates by `clientEventId`, so
-a character tracked by two installations has every death uploaded twice. The
-companion prints a reminder at startup when upload is enabled. See
+appear in exactly one installation's `YEETCRAFT_TRACKED_GUIDS`. A character
+tracked by two installations has every death uploaded twice, because the event
+IDs hash timestamps from each PC's own combat log. The companion prints a
+reminder at startup when upload is enabled. The reasoning is in
 [docs/YEETCRAFT_INTEGRATION.md](docs/YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character).
 
 ## Test and lint
@@ -143,22 +153,29 @@ go test ./...
 go vet ./...
 ```
 
-On Windows, `scripts/verify.ps1` runs the same three checks and exits non-zero
+On Windows, `scripts/verify.ps1` runs the same checks (formatting with
+`gofmt -l`, so it reports files instead of rewriting them) and exits non-zero
 when any of them fails. `scripts/verify-canonical-checksums.ps1` compares the
 recorded contract checksums with Yeetcraft (see
 [testdata/contract/v1/README.md](testdata/contract/v1/README.md)).
 
 ## Configuration
 
-Copy `.env.example` to `.env` and adjust the placeholders. Never commit real API keys or combat logs.
+The companion reads process environment variables only; it does not load a
+`.env` file. [`.env.example`](.env.example) lists every variable with
+placeholder values. Set them in your shell or launcher. Never commit real API
+keys or combat logs.
 
 ## Documentation
 
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 - [Yeetcraft integration](docs/YEETCRAFT_INTEGRATION.md)
+- [Phase 2 file map](docs/PHASE_2_FILE_MAP.md)
 - [Phase 4 upload queue](docs/PHASE_4_UPLOAD_QUEUE.md)
+- [Phase 5 local review](docs/PHASE_5_LOCAL_REVIEW.md)
+- [Capture and CLI fixes from the 2026-12 review](docs/CAPTURE_REVIEW_FIXES.md)
 - [Character and encounter handoff](docs/CHARACTER_AND_ENCOUNTER_HANDOFF.md)
-- [Combat-log capabilities](docs/COMBAT_LOG_CAPABILITIES.md)
+- [Combat-log capabilities](docs/COMBAT_LOG_CAPABILITIES.md) and [V22 format reference](docs/COMBAT_LOG_FORMAT_V22.md)
 - [Agent instructions](AGENTS.md) — for AI coding assistants working in this repo
 
 ## License

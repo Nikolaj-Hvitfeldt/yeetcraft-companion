@@ -3,7 +3,7 @@
 | Field | Value |
 | ----- | ----- |
 | **Status** | Active |
-| **Current milestone** | Phase 5 — companion local review implemented ([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md)); website classification is Yeetcraft work. Phase 4 upload queue verified locally against Yeetcraft PR #8 |
+| **Current milestone** | Companion Phases 2, 4, and 5 merged to `dev`, plus the 2026-12 review fixes ([CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md)). Yeetcraft Phase 3 ingest and Phase 5 website review merged to Yeetcraft `dev`. Not yet run against the hosted backend. Phase 6 (Wails) not started |
 | **Canonical repository** | [yeetcraft-companion](https://github.com/Nikolaj-Hvitfeldt/yeetcraft-companion) |
 | **Related repository** | [yeetcraft](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft) (website, backend, PostgreSQL, API, canonical companion contract) |
 | **Last updated** | 2026-12-01 |
@@ -16,13 +16,14 @@ Automatic capture, local processing, and reliable upload of Mythic+ death events
 | Existing system | React/Vite PWA, Go API, PostgreSQL/Supabase, Vercel + Render |
 | Initial users | Four tracked people with explicit character mappings (fixed friend-group MVP) |
 | Addon | Optional later extension; **not** a dependency for the companion MVP |
-| Document status | Phase 0 accepted; Phase 1 contract decisions are the next gate |
+| Document status | Phases 0–5 delivered (companion side, and Yeetcraft Phases 3 and 5); see §8 |
 
-**Current direction:** The headless Phase 0 proof of concept established a
-fixed-group MVP go decision. Complete the cross-repository Phase 1 contract
-review before changing either database or building upload/UI systems. One
-logger remains the MVP capture model; future uploads must be idempotent and
-survive offline use and Render cold starts.
+**Current state:** The headless companion captures, stores, reviews, and
+uploads deaths, and Yeetcraft accepts them through the frozen v1 contract. Both
+sides were verified together on a local server; the hosted rollout and the
+Wails shell (Phase 6) remain. One logger tracking every configured character
+remains a valid capture model, as long as each character is tracked by exactly
+one installation ([YEETCRAFT_INTEGRATION.md](./YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character)).
 
 ---
 
@@ -60,7 +61,7 @@ The safest migration is **additive**. Existing public GET routes, manual editing
 - Every accepted `UNIT_DIED` candidate starts as an ordinary `death` (server
   default on ingest).
 - The **Yeetcraft website** may reclassify it to `yeet`, return it to `death`,
-  or mark it `ignored` ([Yeetcraft ADR 001](../../yeetcraft/docs/adr/001-post-ingest-classification-and-corrections.md)).
+  or mark it `ignored` ([Yeetcraft ADR 001](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/adr/001-post-ingest-classification-and-corrections.md)).
   Companion local review is not classification authority.
 - Exactly one accepted event contributes to exactly one aggregate category;
   `death → yeet` moves one count atomically and never increases total mistakes.
@@ -116,6 +117,19 @@ path audit, and tests: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md).
   tracked GUID or a new alt is visible in `status` without keeping identities.
 - **`status` counts review separately** from capture health and sync health.
 
+### 2026-12-01 — Review fixes and one installation per character
+
+After a full code and security review, fix PRs #6–#8 and cleanup PR #10
+changed capture, storage, and CLI behavior. Decisions and the assumptions they
+rest on are recorded in [CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md).
+The main ones: a failed `CHALLENGE_MODE_END` (keystone level above zero) ends
+the run as `abandoned`,
+shutdown leaves the active run `active`, capture follows a newer
+`WoWCombatLog*.txt` in the same folder, and lines over 256 KiB are skipped and
+counted. Separately, each tracked character must be in exactly one
+installation's `YEETCRAFT_TRACKED_GUIDS`
+([why](./YEETCRAFT_INTEGRATION.md#one-installation-per-tracked-character)).
+
 ---
 
 ## 1. Scope, goals, and non-goals
@@ -123,7 +137,7 @@ path audit, and tests: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md).
 ### 1.1 Goals
 
 - Remove repeated manual entry for ordinary party deaths.
-- Require the companion application on only **one** player's Windows PC.
+- Require the companion application on only **one** player's Windows PC. (Several installations also work, as long as each tracked character is in exactly one of them.)
 - Record enough context to explain who died, approximately how, to what source, in which dungeon and run, and when.
 - Keep raw combat logs local; upload only structured, minimal events.
 - Work while the network or Render backend is unavailable and retry without duplicates.
@@ -139,7 +153,7 @@ path audit, and tests: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md).
 - Local SQLite event store and upload outbox.
 - Versioned batch ingest with stable IDs and server-side duplicate protection.
 - Detected deaths default to ordinary deaths. The Yeetcraft website reclassifies
-  them as `yeet` or `ignored` ([ADR 001](../../yeetcraft/docs/adr/001-post-ingest-classification-and-corrections.md)).
+  them as `yeet` or `ignored` ([ADR 001](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/adr/001-post-ingest-classification-and-corrections.md)).
 
 ### 1.3 Explicitly deferred
 
@@ -154,6 +168,11 @@ path audit, and tests: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md).
 ---
 
 ## 2. Existing Yeetcraft constraints
+
+> This section is the Phase 1 review of Yeetcraft as it was before Phase 3.
+> Yeetcraft has since added `characters.guid`, the companion ingest route,
+> event tables, website corrections, and review routes. Its current routes are
+> in Yeetcraft [`docs/API.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/API.md).
 
 The **Yeetcraft repository** remains the server-side system of record. Its known architecture is a React/Vite PWA frontend, a Go backend using pgx, PostgreSQL/Supabase, Vercel hosting for the frontend, and a sleeping Render free-tier backend. Current writes are centered on `PATCH /api/stats/batch` and `X-API-Key` authentication, with Bearer accepted as an alternate. The frontend's `?token=` mechanism is a client-side unlock flow, not backend query authentication.
 
@@ -221,7 +240,7 @@ yeetcraft/
 ├── backend/
 ├── frontend/
 ├── contracts/
-│   └── companion/v1/          # canonical draft contract in Yeetcraft (API not implemented)
+│   └── companion/v1/          # canonical v1 contract (frozen; implemented in Phase 3)
 └── docs/
 ```
 
@@ -232,21 +251,25 @@ yeetcraft-companion/
 ├── AGENTS.md
 ├── docs/
 │   ├── IMPLEMENTATION_PLAN.md
-│   ├── PHASE_2_FILE_MAP.md    # Phase 2 file map; capture foundation implemented on feat/phase-2/headless-capture
+│   ├── PHASE_2_FILE_MAP.md, PHASE_4_UPLOAD_QUEUE.md, PHASE_5_LOCAL_REVIEW.md
+│   ├── CAPTURE_REVIEW_FIXES.md
 │   ├── YEETCRAFT_INTEGRATION.md
 │   ├── COMBAT_LOG_FORMAT_V22.md
 │   └── COMBAT_LOG_CAPABILITIES.md
 ├── cmd/yeetcraft-companion/
+├── cmd/logprobe/
 ├── internal/
 │   ├── config/
 │   ├── logwatcher/
 │   ├── parser/
 │   ├── session/               # run/session boundary detection
 │   ├── detection/             # recent-damage and death inference (Phase 0+)
+│   ├── contracttest/          # test-only, checksum-verified access to the canonical contract
 │   ├── storage/
 │   ├── uploader/
 │   └── review/
-└── testdata/logs/
+├── testdata/logs/synthetic/
+└── testdata/contract/v1/      # recorded canonical checksums only
 ```
 
 The repositories are **independent products** with separate Git histories and releases.
@@ -274,11 +297,11 @@ projects/
 
 ### 3.4 Contract ownership
 
-- Place the canonical v1 request/response schema and examples in the **Yeetcraft repository** at `../yeetcraft/contracts/companion/v1/` (draft Markdown + JSON Schema + examples; **API not implemented**).
+- Place the canonical v1 request/response schema and examples in the **Yeetcraft repository** at `../yeetcraft/contracts/companion/v1/` (Markdown + JSON Schema + examples; frozen, and implemented by the Yeetcraft backend in Phase 3).
 - During development, companion contract tests may read `../yeetcraft/contracts/companion/v1/` from the sibling checkout.
-- The compiled companion supports an explicit schema version and must also be testable **without** the sibling repository by using its own **derived** request fixtures.
+- The compiled companion sends an explicit schema version. Phase 4 chose to read the canonical files at test time (checksum-verified) instead of keeping derived fixtures: without a checkout, contract tests skip locally, and CI checks the contract out at a pinned Yeetcraft commit ([CONTRACT_V1_DERIVED_FIXTURES.md](./CONTRACT_V1_DERIVED_FIXTURES.md)).
 - **Do not maintain two independently edited canonical schemas.** Generated code or fixtures in this repository are derived copies, not source of truth.
-- Phase 2/3 paths: [`PHASE_2_FILE_MAP.md`](./PHASE_2_FILE_MAP.md) and Yeetcraft [`../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md`](../../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md).
+- Phase 2/3 paths: [`PHASE_2_FILE_MAP.md`](./PHASE_2_FILE_MAP.md) and Yeetcraft [`contracts/companion/v1/IMPLEMENTATION_MAP.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/contracts/companion/v1/IMPLEMENTATION_MAP.md).
 
 ---
 
@@ -305,7 +328,7 @@ per-installation auth.
 | Concept | Purpose | Phase 1-aligned fields |
 | ------- | ------- | ---------------------- |
 | `players` | Real people/profile owners | Existing `id`, `display_name`, `avatar_url` |
-| `characters` | WoW characters owned by a player | Character-slice blocker: nullable **unique** `guid` ([`CHARACTERS_AND_BOSS_NEMESIS.md`](../../yeetcraft/docs/CHARACTERS_AND_BOSS_NEMESIS.md)) |
+| `characters` | WoW characters owned by a player | Nullable **unique** `guid` (added by the Yeetcraft character slice) ([`CHARACTERS_AND_BOSS_NEMESIS.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/CHARACTERS_AND_BOSS_NEMESIS.md)) |
 | `seasons` | Season boundary | Existing `name`, `expansion`, `is_current` (**UI default only; never ingest authority**). Phase 3: non-overlapping `starts_at` / `ends_at` |
 | `dungeons` | Canonical dungeon | Existing `name`, `short_name`. Phase 3: nullable unique `challenge_map_id` (not a generic `game_instance_id`) |
 | `season_dungeons` | Seasonal pool | Existing `season_id`, `dungeon_id`, `display_order` |
@@ -317,7 +340,7 @@ per-installation auth.
 | `ingest_batches` | Idempotency diagnostics | `batch_id` UNIQUE + request-body fingerprint. Not an authorization principal |
 | Per-installation clients | **Deferred** past the fixed-group MVP | `installationId` is spoofable diagnostics only; v1 uses one `COMPANION_API_KEY` |
 
-*Not implemented in either repository yet. Do not copy this table into the companion as a schema editor.*
+*This is the pre-Phase 3 design. Yeetcraft implemented its tables in Phase 3; the actual DDL is Yeetcraft [`backend/db/schema.sql`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/backend/db/schema.sql). Do not copy this table into the companion as a schema editor.*
 
 ### 4.3 Why boss and cause are separate
 
@@ -340,7 +363,9 @@ A player's “boss nemesis” is the boss encounter active when the player died.
 | `yeet` | Website-confirmed yeet | +1 yeet | Yeetcraft website (ADR 001) |
 | `ignored` | Duplicate, false positive, or excluded | None | Yeetcraft website (ADR 001) |
 
-`possible_yeet` is a future detector **suggestion**, not an aggregate category.
+`possible_yeet` is a detector **suggestion**, not an aggregate category. Since
+Phase 5 the companion shows it as a local review hint only; it is never
+uploaded ([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md#cause-confidence-and-possible_yeet)).
 An unknown or ambiguous cause does not make the death disappear; it remains a
 normal death until the website changes its classification.
 
@@ -380,8 +405,8 @@ from ID hashes. Hash inputs use UTF-8 NFC strings with 32-bit big-endian
 length prefixes per field. Output format: `sha256:` + 64 lowercase hex digits.
 
 Companion producer gaps for Phase 2 are recorded in
-[`docs/CONTRACT_V1_WP1_REVIEW.md`](./CONTRACT_V1_WP1_REVIEW.md). Persist
-generated IDs in SQLite once Phase 2 storage exists. Server UNIQUE constraints
+[`docs/CONTRACT_V1_WP1_REVIEW.md`](./CONTRACT_V1_WP1_REVIEW.md). Phase 2
+persists generated IDs in SQLite. Server UNIQUE constraints
 are the final deduplication boundary.
 
 ---
@@ -394,13 +419,13 @@ Do not copy request JSON here.
 
 | Artifact | Location |
 | -------- | -------- |
-| Normative spec | [`../yeetcraft/contracts/companion/v1/CONTRACT.md`](../../yeetcraft/contracts/companion/v1/CONTRACT.md) |
-| Request / response / error schemas | [`../yeetcraft/contracts/companion/v1/schema/`](../../yeetcraft/contracts/companion/v1/schema/) |
-| Synthetic examples | [`../yeetcraft/contracts/companion/v1/examples/`](../../yeetcraft/contracts/companion/v1/examples/) |
-| Phase 3 file map | [`../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md`](../../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md) |
+| Normative spec | [Yeetcraft `contracts/companion/v1/CONTRACT.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/contracts/companion/v1/CONTRACT.md) |
+| Request / response / error schemas | [Yeetcraft `contracts/companion/v1/schema/`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/tree/dev/contracts/companion/v1/schema/) |
+| Synthetic examples | [Yeetcraft `contracts/companion/v1/examples/`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/tree/dev/contracts/companion/v1/examples/) |
+| Phase 3 file map | [Yeetcraft `contracts/companion/v1/IMPLEMENTATION_MAP.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/contracts/companion/v1/IMPLEMENTATION_MAP.md) |
 
-Status: **Draft — reviewed, not implemented.** The route does not exist until
-Yeetcraft Phase 3. Companion upload is Phase 4.
+Status: **v1 frozen; implemented by Yeetcraft in Phase 3.** The companion
+uploader is Phase 4.
 
 ### 5.1 Endpoint (frozen)
 
@@ -427,7 +452,7 @@ Use `CONTRACT.md` request payloads and the request schema. Summary only:
   canonical `deathInstant`, `ordinal`, complete `run`, `encounter` or `null`,
   optional ranked `causes`.
 - Ingest-only: omit `category` or send `"death"`. The server assigns default
-  `death`. `yeet` / `ignored` are website corrections ([Yeetcraft ADR 001](../../yeetcraft/docs/adr/001-post-ingest-classification-and-corrections.md)).
+  `death`. `yeet` / `ignored` are website corrections ([Yeetcraft ADR 001](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/adr/001-post-ingest-classification-and-corrections.md)).
 - Cause evidence must not include player names, realms, or untracked GUIDs.
 
 ### 5.3 Acknowledgement and retry (frozen; uploader is Phase 4)
@@ -441,15 +466,9 @@ or `event_id_conflict`. Database failure rolls back the batch, returns **5xx**,
 and stores no acknowledgement. Duplicate identical fingerprints must not reset
 a website correction.
 
-| Response | Companion action |
-| -------- | ---------------- |
-| 200 with `accepted` / `duplicate` / `needs_review` / `rejected` | Treat as acknowledged; persist ordered results locally |
-| 200 replay (same `batchId` + body) | Idempotent; replace local pending state |
-| 5xx with `retryable: true` (including `ingest_temporarily_unavailable`) | Retry same `batchId` and body with backoff |
-| 409 `batch_conflict` / `event_id_conflict` | Non-retryable; halt and surface for review |
-| 401, 413, 415, 422 | Fix request or configuration; do not blind-retry |
-| 429 | Honor `Retry-After` or backoff |
-| 503 `companion_api_unconfigured` | Operator must configure the server; retry later |
+What the companion does with each response (including pausing on 401/403,
+splitting a multi-event batch on `event_id_conflict`, and retrying 404/405) is
+specified once, in [PHASE_4_UPLOAD_QUEUE.md — Response handling](./PHASE_4_UPLOAD_QUEUE.md#response-handling).
 
 ---
 
@@ -467,6 +486,11 @@ a website correction.
 | Logging | Structured rotating local logs | Diagnosable without uploading sensitive raw combat data |
 
 *Third-party dependencies (fsnotify, SQLite driver, Wails) are approved per phase — not part of repository bootstrap.*
+
+**Shipped so far (Phases 2–5):** Go; SQLite through the pure-Go
+`modernc.org/sqlite` driver; polling-only log reading (no fsnotify); settings
+from environment variables; diagnostics on stderr. The app-data configuration
+directory, rotating log files, and Wails are not implemented.
 
 ### 6.2 Module boundaries
 
@@ -504,7 +528,9 @@ Phase 2 implements `files`, `runs`, `events`, `event_causes`, `settings`, and
 upload state. Details: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
 **Phase 5 (schema v3)** adds `review_actions` (audited operator transitions),
 `files.line_number`, and `runs.untracked_deaths`
-([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md)).
+([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md)). **Schema v4** (2026-12
+review) adds `files.head_fingerprint`
+([CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md#log-reading-c1-02-c1-03-c1-05)).
 
 The parser and uploader communicate through persisted state, not only in-memory channels. A crash after event creation but before upload therefore loses nothing. A crash after server acceptance but before local acknowledgement produces a duplicate request that the server safely acknowledges.
 
@@ -524,7 +550,8 @@ happens after normalized parsing.
   required for run context.
 - **WP1 locked:** GUID-first mapping to configured tracked identities.
   Unmapped GUIDs are `unknown` / `needs_review`. Never auto-create a public
-  player. End-to-end ingest is blocked on Yeetcraft `characters.guid`.
+  player. Yeetcraft resolves GUIDs through `characters.guid`; an unknown GUID
+  comes back as `needs_review` (`unknown_character`).
 
 ```text
 combat-log line → neutral parser → normalized event → roster filter
@@ -551,11 +578,11 @@ Maintain a short bounded ring buffer of recent relevant damage per tracked playe
 | ---------- | ------------- | -------- |
 | High | Clear lethal damage/overkill immediately before death | Auto-accept normal death and cause |
 | Medium | Several plausible recent hits or delayed effect | Accept death; mark cause as likely |
-| Low | No visible lethal source, environmental/fall gap, or incomplete context | Accept death; queue classification review |
+| Low | No visible lethal source, environmental/fall gap, or incomplete context | Accept death; show as a local hint (`review list --hints`). Low confidence alone does not hold the event ([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md#decisions-made-while-the-owner-was-unavailable)) |
 
 ### 6.7 Run detection
 
-Run detection is a state machine, not a single regex. Phase 0 must determine which combat-log markers and instance metadata are present. The companion should support explicit states: **idle**, **candidate**, **active**, **completing**, **completed**, and **abandoned**. A timeout or process exit should close a run as interrupted rather than inventing a completion.
+Run detection is a state machine, not a single regex. Phase 0 must determine which combat-log markers and instance metadata are present. The companion should support explicit states: **idle**, **candidate**, **active**, **completing**, **completed**, and **abandoned**. An inactivity timeout or a failed `CHALLENGE_MODE_END` with a keystone level above zero closes a run as abandoned rather than inventing a completion. Since the 2026-12 review, a process exit leaves the run active so that a restart mid-key re-binds later deaths ([CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md#run-lifecycle-c1-01-c3-01)).
 
 | State | Entry signal | Exit signal | Recovery |
 | ----- | ------------ | ----------- | -------- |
@@ -634,8 +661,8 @@ a key fails closed at startup.
 | **Phase 1** — Repository integration and contracts | Validate code paths; define v1 contracts before migrations | **Both** (separate tasks) | Contract review completed; existing API and frontend constraints confirmed |
 | **Phase 2** — Headless companion foundation | Reliable tailing, offsets, parser, SQLite | **Companion** | Restart/truncation/rotation tests pass; events persist exactly once |
 | **Phase 3** — Backend event model and ingest | Additive schema and transactional idempotent ingest | **Yeetcraft** | Duplicate batches do not change totals; rollback preserves consistency |
-| **Phase 4** — End-to-end upload queue | Local events to backend with retries | **Companion** (+ Yeetcraft deploy) | Offline/cold-start/restart scenarios deliver once without data loss (**companion side implemented and mock-tested 2026-12-01**; real E2E pending Phase 3) |
-| **Phase 5** — Classification and review | Confidence, mappings, correction transitions | **Both** | Death→yeet changes preserve total; ambiguous events cannot silently disappear (**companion local review implemented 2026-12-01**, [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md); website classification is Yeetcraft work) |
+| **Phase 4** — End-to-end upload queue | Local events to backend with retries | **Companion** (+ Yeetcraft deploy) | Offline/cold-start/restart scenarios deliver once without data loss (**companion side merged; verified end to end against Yeetcraft Phase 3 on a local server 2026-12-01**; hosted run pending) |
+| **Phase 5** — Classification and review | Confidence, mappings, correction transitions | **Both** | Death→yeet changes preserve total; ambiguous events cannot silently disappear (**companion local review merged 2026-12-01**, [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md); website classification merged in Yeetcraft PR #9) |
 | **Phase 6** — Minimal Wails desktop app | Package the proven core for Windows use | **Companion** | Clean-machine test succeeds without developer tooling |
 | **Phase 7** — Website enrichment | Event details without destabilizing leaderboards | **Yeetcraft** | Current routes remain stable; new screens handle empty/error/loading states |
 | **Phase 8** — Optional addon discovery | Evaluate addon only for proven gaps | **Companion** (+ optional addon repo) | Clear benefit exceeds installation/maintenance cost |
@@ -794,7 +821,7 @@ the decision before production use.
 
 ### 8.3 Phase 1 — Repository integration and contracts
 
-**Status: current milestone**
+**Status: complete**
 
 **Owner: explicit cross-repository task with separate changes, validation, and
 commits per repository**
@@ -802,7 +829,7 @@ commits per repository**
 Deliverables:
 
 - [x] WP1: canonical Markdown skeleton at `../yeetcraft/contracts/companion/v1/`
-  (`README.md`, `CONTRACT.md`) — reviewed, not implemented
+  (`README.md`, `CONTRACT.md`) — reviewed (implemented later in Phase 3)
 - [x] WP1: companion producer review at
   [`docs/CONTRACT_V1_WP1_REVIEW.md`](./CONTRACT_V1_WP1_REVIEW.md)
 - [x] WP2: run, encounter, death, ranked cause payloads; request schema and
@@ -820,7 +847,7 @@ Deliverables:
   history becomes too large
 - [x] Produce an exact, repository-separated Phase 2/3 file change map
   ([`docs/PHASE_2_FILE_MAP.md`](./PHASE_2_FILE_MAP.md); Yeetcraft
-  [`../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md`](../../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md))
+  [Yeetcraft `contracts/companion/v1/IMPLEMENTATION_MAP.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/contracts/companion/v1/IMPLEMENTATION_MAP.md))
 - [x] Validate schemas/examples, error fixtures, relative links, and canonical checksum recording
   ([`docs/CONTRACT_V1_DERIVED_FIXTURES.md`](./CONTRACT_V1_DERIVED_FIXTURES.md))
 - [x] Review the contract against existing `PATCH /api/stats/batch`, auth,
@@ -838,7 +865,7 @@ upload implementation is required to complete Phase 1.
 
 ### 8.4 Phase 2 — Headless companion foundation
 
-**Status: implemented on `feat/phase-2/headless-capture`; ready for human review / PR to companion `dev`.**
+**Status: merged to `dev`.**
 
 Deliverables shipped: headless `cmd/yeetcraft-companion`, `internal/config`,
 `internal/logwatcher`, `internal/storage`, `internal/session` (IDs + run state
@@ -867,8 +894,8 @@ IDs, and SQLite. No HTTP upload, review UI, or Wails shell.
 
 **Owner: Yeetcraft repository**
 
-**Status: not started.** File map only:
-[`../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md`](../../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md).
+**Status: implemented in Yeetcraft (PR #8, merged to Yeetcraft `dev`).** File map and per-path status:
+[Yeetcraft `contracts/companion/v1/IMPLEMENTATION_MAP.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/contracts/companion/v1/IMPLEMENTATION_MAP.md).
 
 Transaction boundary:
 
@@ -884,7 +911,7 @@ Transaction boundary:
 
 ### 8.6 Phase 4 — End-to-end upload queue
 
-**Status: companion side implemented on `claude/phase-4-uploader-805a01`;
+**Status: companion side merged to `dev`;
 tested against an `httptest` mock of the contract, with every request validated
 against the canonical schemas.** Design, test evidence, and the remaining
 real end-to-end steps: [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md).
@@ -898,13 +925,14 @@ measured cold start.
 
 ### 8.7 Phases 5–8
 
-**Phase 5 companion side: implemented on
-`claude/phase-5-companion-review-df6181`.** Local review commands, audited
+**Phase 5 companion side: merged to `dev`.** Local review commands, audited
 transitions (schema v3), local cause confidence and `possible_yeet` hints, the
 `status` review section, and a path audit proving no captured death silently
 disappears: [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md). The website
 classification and correction flow (death → yeet preserving totals) is
-Yeetcraft work.
+Yeetcraft work, merged in Yeetcraft PR #9.
+
+**Phase 6 (Wails): not started.**
 
 See phase table above. Each phase requires its deliverables complete and exit criteria met before the next phase begins. Phase 8 (addon) remains **optional** and must not block MVP delivery.
 
@@ -956,7 +984,7 @@ See phase table above. Each phase requires its deliverables complete and exit cr
 
 ## 11. Manual edits, historic data, and aggregate consistency
 
-**Locked in [Yeetcraft ADR 002](../../yeetcraft/docs/adr/002-revision-protected-adjustment-ledger.md).**
+**Locked in [Yeetcraft ADR 002](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/adr/002-revision-protected-adjustment-ledger.md).**
 Do not treat the older option table as an open protocol choice.
 
 ```text
@@ -988,7 +1016,7 @@ manual_adjustment_* = entered_total − event_derived_* − legacy_baseline_*
 5. Enable companion ingest (increments event-derived counts).
 6. Correction route (ADR 001) after revision-protected aggregates exist.
 
-*These steps are **Yeetcraft-side**. They are not implemented yet.*
+*These steps are **Yeetcraft-side**. Yeetcraft implemented them in Phases 3–5; the status line of [ADR 002](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/adr/002-revision-protected-adjustment-ledger.md) lists what is still open.*
 
 ---
 
@@ -1055,8 +1083,8 @@ packaging or later-phase operations, not competing protocol.
 
 | Decision | Status |
 | -------- | ------ |
-| Aggregate authority | **Locked** — derived totals + immutable legacy baseline + one replaceable manual adjustment ([Yeetcraft ADR 002](../../yeetcraft/docs/adr/002-revision-protected-adjustment-ledger.md)) |
-| Unknown / new deaths | **Locked** — server default `category = death`; website owns `yeet` / `ignored` ([Yeetcraft ADR 001](../../yeetcraft/docs/adr/001-post-ingest-classification-and-corrections.md)) |
+| Aggregate authority | **Locked** — derived totals + immutable legacy baseline + one replaceable manual adjustment ([Yeetcraft ADR 002](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/adr/002-revision-protected-adjustment-ledger.md)) |
+| Unknown / new deaths | **Locked** — server default `category = death`; website owns `yeet` / `ignored` ([Yeetcraft ADR 001](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/docs/adr/001-post-ingest-classification-and-corrections.md)) |
 | Companion authentication | **Locked** — `COMPANION_API_KEY`; fail-closed **503** `companion_api_unconfigured` |
 | Player identity | **Locked** — GUID-first; client-side tracked filter |
 | Run / event ID recipes | **Locked** — `CONTRACT.md`; season and `installationId` excluded |
@@ -1083,10 +1111,8 @@ packaging or later-phase operations, not competing protocol.
 
 ## 17. Recommended first work packages
 
-Repository bootstrap and the bounded Phase 0 spike are complete for MVP
-progression. The current work package is **Phase 1 contract review**. Avoid
-database migrations, API implementation, SQLite, uploads, and Wails until the
-canonical v1 contract is reviewed.
+Historical: the first work packages, all delivered. Later phases are tracked
+in §8.
 
 ### 17.1 Bootstrap deliverables (complete)
 
@@ -1111,13 +1137,13 @@ canonical v1 contract is reviewed.
 | `docs/COMBAT_LOG_CAPABILITIES.md` | Observed fields, visibility, accuracy, and unresolved gaps |
 | Test report | Per-run expected vs detected deaths and likely-cause accuracy |
 
-### 17.3 Phase 1 deliverables (current milestone)
+### 17.3 Phase 1 deliverables (complete)
 
 | Deliverable | Contents |
 | ----------- | -------- |
-| Yeetcraft `contracts/companion/v1/` | Canonical versioned schemas/examples — **reviewed, not implemented** |
+| Yeetcraft `contracts/companion/v1/` | Canonical versioned schemas/examples — reviewed and frozen (implemented in Phase 3) |
 | Decision record | Identity, idempotency, classification, auth, privacy, and reconciliation — locked in `CONTRACT.md` + Yeetcraft ADRs 001/002 |
-| Repository file maps | [`PHASE_2_FILE_MAP.md`](./PHASE_2_FILE_MAP.md) (companion Phase 2); Yeetcraft [`../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md`](../../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md) (Phase 3). Maps only — Phase 2/3 not implemented. |
+| Repository file maps | [`PHASE_2_FILE_MAP.md`](./PHASE_2_FILE_MAP.md) (companion Phase 2); Yeetcraft [`contracts/companion/v1/IMPLEMENTATION_MAP.md`](https://github.com/Nikolaj-Hvitfeldt/Yeetcraft/blob/dev/contracts/companion/v1/IMPLEMENTATION_MAP.md) (Phase 3). Both phases have since been implemented. |
 | Contract review evidence | Compatibility review against current API, frontend writes, and test guards — closed in §8.3 |
 
 ---
@@ -1165,7 +1191,7 @@ canonical v1 contract is reviewed.
 ../yeetcraft/frontend/src/main.tsx
 ../yeetcraft/frontend/e2e/
 ../yeetcraft/frontend/package.json
-../yeetcraft/contracts/companion/v1/    # canonical draft contract (reviewed, not implemented as an API)
+../yeetcraft/contracts/companion/v1/    # canonical v1 contract (frozen; implemented)
 ../yeetcraft/contracts/companion/v1/IMPLEMENTATION_MAP.md  # WP5 Yeetcraft Phase 3 file map
 ```
 
@@ -1175,6 +1201,9 @@ canonical v1 contract is reviewed.
 ./AGENTS.md
 ./docs/IMPLEMENTATION_PLAN.md
 ./docs/PHASE_2_FILE_MAP.md
+./docs/PHASE_4_UPLOAD_QUEUE.md
+./docs/PHASE_5_LOCAL_REVIEW.md
+./docs/CAPTURE_REVIEW_FIXES.md
 ./docs/YEETCRAFT_INTEGRATION.md
 ./docs/COMBAT_LOG_CAPABILITIES.md
 ./cmd/
@@ -1201,6 +1230,9 @@ canonical v1 contract is reviewed.
 
 - [YEETCRAFT_INTEGRATION.md](./YEETCRAFT_INTEGRATION.md)
 - [PHASE_2_FILE_MAP.md](./PHASE_2_FILE_MAP.md)
+- [PHASE_4_UPLOAD_QUEUE.md](./PHASE_4_UPLOAD_QUEUE.md)
+- [PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md)
+- [CAPTURE_REVIEW_FIXES.md](./CAPTURE_REVIEW_FIXES.md)
 - [COMBAT_LOG_FORMAT_V22.md](./COMBAT_LOG_FORMAT_V22.md)
 - [COMBAT_LOG_CAPABILITIES.md](./COMBAT_LOG_CAPABILITIES.md)
 - [Synthetic fixture provenance](../testdata/logs/synthetic/README.md)

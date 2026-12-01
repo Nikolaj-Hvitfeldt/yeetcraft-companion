@@ -90,9 +90,9 @@ func ScanReaderFrom(
 		resume.ParserState = state
 	}
 
-	// Resync mode: a line over maxLineSize is skipped to its terminator and
-	// counted instead of stopping the scan, so one corrupt region (for example
-	// NUL padding after a crash) cannot wedge capture at the same offset.
+	// A line over maxLineSize is skipped to its terminator and counted instead
+	// of stopping the scan, so one corrupt region (for example NUL padding
+	// after a crash) cannot wedge capture at the same offset.
 	lineReader := NewLineReader(maxLineSize)
 	lineReader.SetDiscarding(state.DiscardingLine)
 	initialPending := resume.PendingLine
