@@ -172,7 +172,7 @@ func TestOfflineCaptureKeepsPendingAndRetryNowDelivers(t *testing.T) {
 	}
 	out := statusOutput(t, dbPath, env)
 	mustContain(t, out, "events captured:      1", "pending:              1", "last successful sync: never",
-		"last error:           http 503 ingest_temporarily_unavailable", "1 batch awaiting retry")
+		"last error:           http 503 ingest_temporarily_unavailable", "1 batch awaiting retry (1 attempts, first sent ")
 
 	ingest.setFailing(false)
 	var retryOut, retryErr bytes.Buffer

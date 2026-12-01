@@ -563,6 +563,7 @@ func TestReviewActionsAreAuditedAndFollowTheStateMachine(t *testing.T) {
 		check   storage.ReviewItem
 		want    string
 		message string
+		absent  string
 	}{
 		{args: []string{"ignore", id(alpha)}, ok: false, check: alpha, want: storage.DispositionNeedsReview, message: "--reason is required"},
 		{args: []string{"ignore", id(beta), "--reason", "x"}, ok: false, check: beta, want: storage.DispositionFailed, message: "only allows requeue from failed"},
@@ -570,13 +571,15 @@ func TestReviewActionsAreAuditedAndFollowTheStateMachine(t *testing.T) {
 		{args: []string{"ignore", id(alpha), id(beta), "--reason", "x"}, ok: false, check: alpha, want: storage.DispositionNeedsReview, message: "nothing changed"},
 		{args: []string{"ignore", id(alpha), "--reason", "not one of ours"}, ok: true, check: alpha, want: storage.DispositionIgnored, message: "the server still holds a copy that the website can accept"},
 		{args: []string{"ignore", id(alpha), "--reason", "again"}, ok: false, check: alpha, want: storage.DispositionIgnored, message: "ignore from ignored"},
-		{args: []string{"restore", alpha.ClientEventID[:16]}, ok: true, check: alpha, want: storage.DispositionPending},
+		// A prefix ref prints the full ID it resolved to (C3-07).
+		{args: []string{"restore", alpha.ClientEventID[:16]}, ok: true, check: alpha, want: storage.DispositionPending, message: alpha.ClientEventID + " ignored → pending\nPending items upload"},
 		{args: []string{"restore", id(alpha)}, ok: false, check: alpha, want: storage.DispositionPending},
 		// The same item named twice (number and clientEventId) acts once.
 		{args: []string{"requeue", id(beta), beta.ClientEventID, "--reason", "server fixed"}, ok: true, check: beta, want: storage.DispositionPending},
 		{args: []string{"requeue", id(gamma)}, ok: false, check: gamma, want: storage.DispositionHeld, message: "no canonical event ID"},
 		{args: []string{"ignore", "--code", "run_context_incomplete", "--reason", "open world"}, ok: true, check: gamma, want: storage.DispositionIgnored},
-		{args: []string{"restore", id(gamma)}, ok: true, check: gamma, want: storage.DispositionHeld},
+		// Restoring a held event puts nothing in the outbox (C3-08).
+		{args: []string{"restore", id(gamma)}, ok: true, check: gamma, want: storage.DispositionHeld, message: "ignored → held", absent: "Pending items upload"},
 		{args: []string{"requeue", "999"}, ok: false, check: gamma, want: storage.DispositionHeld, message: "event not found"},
 	}
 	for i, s := range steps {
@@ -589,6 +592,9 @@ func TestReviewActionsAreAuditedAndFollowTheStateMachine(t *testing.T) {
 		}
 		if s.message != "" {
 			mustContain(t, out+errOut, s.message)
+		}
+		if s.absent != "" {
+			mustNotContain(t, out+errOut, s.absent)
 		}
 	}
 

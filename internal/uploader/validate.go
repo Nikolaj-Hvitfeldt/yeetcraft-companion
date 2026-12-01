@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/session"
 )
@@ -201,6 +202,12 @@ func validateCauses(causes []Cause, fail func(code, detail string) error) error 
 		}
 		if c.SourceType == "environmental" && c.EnvironmentalType == "" {
 			return fail(CodeCauseFieldMissing, "environmentalType required for environmental causes")
+		}
+		// Check UTF-8 first: json.Marshal turns each invalid byte into a
+		// 3-byte U+FFFD, so a raw value under the limit could exceed it on
+		// the wire (and would silently change below it).
+		if !utf8.ValidString(c.EnvironmentalType) {
+			return fail(CodeSchemaValidationFailed, "environmentalType is not valid UTF-8")
 		}
 		if len(c.EnvironmentalType) > maxEnvTypeBytes {
 			return fail(CodeSchemaValidationFailed, "environmentalType too long")

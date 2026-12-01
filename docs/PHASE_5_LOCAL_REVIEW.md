@@ -152,8 +152,11 @@ yeetcraft-companion review help
 ```
 
 `<id>` is the local number in the first column of `review list`, a full
-`clientEventId`, or a unique prefix of one (at least 8 characters). An item
-named twice in one command acts once. `--state` rejects unknown states
+`clientEventId`, or a unique prefix of one with at least 8 characters after
+the `sha256:` or `local:held:` scheme (the constant scheme text does not
+count). Action output prints the full `clientEventId` each ref resolved to,
+and the "upload on the next poll" hint appears only when an item went to
+`pending`. An item named twice in one command acts once. `--state` rejects unknown states
 instead of printing an empty list.
 
 `review ignore --code` matches any part of a `;`-joined hold reason (so

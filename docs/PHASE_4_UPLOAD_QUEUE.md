@@ -57,10 +57,10 @@ encounter context. Phase 2 was never released, so this only affects dev DBs.
 | State | Meaning | Leaves by |
 | ----- | ------- | --------- |
 | `pending` | Due at `next_attempt_at`; may belong to an open batch awaiting retry | claim → `uploading` |
-| `uploading` | Leased by a worker until `lease_expires_at` | ack → `uploaded` / `needs_review` / `failed`; retry or pause → `pending`; 409 → `needs_review`; permanent reject → `failed`; lease expiry → `pending` |
+| `uploading` | Leased by a worker until `lease_expires_at` | ack → `uploaded` / `needs_review` / `failed`; retry or pause → `pending`; 409 → `needs_review` (multi-event `event_id_conflict` → `pending`, split); retries exhausted → `needs_review`; permanent reject → `failed`; lease expiry → `pending` |
 | `uploaded` | Server `accepted` or `duplicate`; `server_event_id` stored | — (retained locally) |
-| `failed` | Server `rejected`, or 400/413/415/422, or failed local validation | `requeue --state failed` → `pending` |
-| `needs_review` | Server `needs_review` (unknown character, unmapped map, season), 409 conflict, or local hold | `requeue --state needs_review` → `pending`; `ignore` → `ignored` |
+| `failed` | Server `rejected`, or 400/413/415/422, or failed local validation or the body self-check | `requeue --state failed` → `pending` |
+| `needs_review` | Server `needs_review` (unknown character, unmapped map, season), 409 conflict, `local_retry_exhausted`, or local hold | `requeue --state needs_review` → `pending`; `ignore` → `ignored` |
 | `ignored` | Operator excluded it | `restore` → `pending` |
 
 `ignored` is only ever set by an operator command. Requeued events leave their
@@ -73,9 +73,24 @@ old batch and go out under a new `batchId`.
   the **same `batchId`**, so the server can replay its stored results.
 - `batchId` is a random lowercase UUID v4, generated and persisted inside the
   claim transaction **before** the first send.
-- Every body is self-checked with the same strict decoder the mock server uses
-  (unknown fields, hash recomputation, rank contiguity, limits) before it is
-  persisted. Events that fail are held as `failed` with `local_<code>`.
+- Every event is validated locally (including UTF-8: `json.Marshal` would turn
+  each invalid byte into a 3-byte U+FFFD, so a raw `environmentalType` under
+  64 bytes could exceed the limit on the wire), and every body is self-checked
+  with the same strict decoder the mock server uses (unknown fields, hash
+  recomputation, rank contiguity, limits) before it is persisted. Events that
+  fail are held as `failed` with `local_<code>`. A self-check failure names
+  the offending event, which is held and recorded as the last sync error; the
+  batch is rebuilt from the rest, so one bad event never blocks the outbox. A
+  builder failure that cannot be pinned on one event fails the claim and is
+  recorded as `local_build_failed` so `status` shows it.
+- **Retry limit.** A batch that the server keeps failing to acknowledge (5xx,
+  timeouts, a 200 that fails the response checks) moves to `needs_review`
+  with `local_retry_exhausted` once it has had at least **30 attempts and** was
+  first sent at least **6 hours** ago (both must hold, so a computer that was
+  off for a weekend or a burst of fast retries does not trip it; a shutdown
+  interruption never counts). Later events then upload in new batches;
+  `review requeue` sends the exhausted ones again in a new batch. `status`
+  shows the open batch's attempt count and age.
 - Batches hold at most **25 events** (configurable, contract max 500) and stay
   under 1 MiB.
 - **Lease** = request timeout + 60 s (150 s by default). A crashed worker's
@@ -99,12 +114,30 @@ old batch and go out under a new `batchId`.
 | -------- | ------ |
 | 200, results valid (same `batchId`, one result per event, same order, `serverEventId` on accepted/duplicate) | Per event: `accepted`/`duplicate` → `uploaded`; `needs_review` → `needs_review`; `rejected` → `failed`. Record last successful sync. |
 | 200 that cannot be matched to the request | Retry with backoff (`invalid_response`); safe because replay is idempotent |
-| 401, 403, 3xx redirect | **Pause** the whole uploader (`upload_paused_code` setting); members back to `pending` |
-| 409 `batch_conflict` / `event_id_conflict` | Whole batch → `needs_review` |
+| 401, 403, 3xx redirect, TLS certificate verification failure (`tls_certificate_invalid`) | **Pause** the whole uploader (`upload_paused_code` setting); members back to `pending` |
+| 409 `batch_conflict`, or `event_id_conflict` on a one-event batch | Whole batch → `needs_review` |
+| 409 `event_id_conflict` on a multi-event batch | **Split** (see below): members back to `pending`, resent in smaller batches until the conflicting event is alone; only it → `needs_review` |
 | 429 | Retry after `Retry-After` (seconds or HTTP date, capped at 1 h), else backoff |
 | 5xx (incl. `companion_api_unconfigured`), 408, 425, 404, 405, timeout, connection reset | Retry with backoff. 404/405 cover "route not deployed yet". |
 | 400, 413, 415, 422, other 4xx | Batch → `failed` (quarantined, no blind retry) |
 | Shutdown mid-request | Back to `pending`, due immediately |
+
+**Conflict isolation (X-01).** The v1 contract rejects the whole request on
+`event_id_conflict` and does not name the event, so the companion bisects
+without any contract change. The conflicting batch is closed as `failed`, its
+members go back to `pending` outside any batch, and two settings are stored:
+`upload_split_until_event` (the highest local event ID in the batch) and
+`upload_split_limit` (half the batch, rounded up). While they are set, claims
+take only events up to that ID, at most the limit at a time; each further
+conflict halves the limit. When a one-event batch conflicts, only that event
+goes to `needs_review`. The settings are cleared once no suspect is still
+pending. Each smaller batch gets a new `batchId`; the event bytes do not
+change. `status` shows the isolation while it runs.
+
+**Server-provided text.** Error and per-event codes, `serverEventId`, and
+messages are stored without control characters (C0, DEL, C1) or invalid
+UTF-8, and `status` strips them again when printing, so the server cannot send
+terminal escape sequences to the operator's console.
 
 **Backoff:** capped exponential with equal jitter: `d = min(15 min, 5 s × 2^(attempt−1))`,
 wait uniformly in `[d/2, d)`.
@@ -127,6 +160,10 @@ clears the pause **without resetting attempt history**.
   `COMPANION_API_KEY_FILE` (one line, outside Git). Missing key with a base URL
   is a configuration error (exit 2) before any file is written. The browser
   `YEETCRAFT_API_KEY` / `API_KEY` is never read.
+- The key file may start with a UTF-8 BOM (stripped). A UTF-16 file (what
+  Windows PowerShell 5.1 `>` and `Out-File` write by default) is rejected with
+  an error that says so; write it with `Set-Content -Encoding ascii`. At most
+  4 KiB is read, so a wrong path cannot load a large file.
 - The key must be printable ASCII without spaces (it travels in an HTTP
   header) and at least 32 characters (the Yeetcraft server refuses to enable
   ingest with a shorter `COMPANION_API_KEY`, so a shorter key can never
@@ -135,7 +172,9 @@ clears the pause **without resetting attempt history**.
 - The base URL must be `https` (plain `http` only for loopback) and may not
   contain credentials, a query (even an empty `?`), or a fragment. Redirects are not followed
   (Go would forward the custom `X-API-Key` header).
-- `config.Secret` redacts itself in every `fmt` verb. Logs carry batch IDs,
+- `config.Secret` redacts itself in every `fmt` verb, and the key stays a
+  `Secret` through `uploader.Config` and the HTTP client; it is revealed only
+  when the `X-API-Key` header is set. Logs carry batch IDs,
   counts, HTTP statuses, and stable codes only — never the key, request bodies,
   GUIDs, or raw log lines. Tests assert the key never appears in logs, stored
   error messages, or CLI output.
@@ -154,6 +193,11 @@ yeetcraft-companion restore --event <clientEventId>   ignored → pending
 Since Phase 5 these transitions are audited in `review_actions`, `ignore`
 requires `--reason`, and the per-item `review` commands cover held events too
 ([PHASE_5_LOCAL_REVIEW.md](./PHASE_5_LOCAL_REVIEW.md)).
+
+**Exit codes** (all subcommands): `0` success (including `-h` / `--help`),
+`1` runtime failure (database, I/O, upload), `2` configuration error, `64`
+usage error (unknown flag, missing or extra argument). The top-level capture
+command (`--log-file …`) is unchanged here: its usage errors still exit `1`.
 
 `status` reports **capture health** (events, held events, runs, active run,
 last capture commit) separately from **sync health** (pending + in flight,
@@ -194,7 +238,13 @@ response is validated against the canonical JSON Schemas**.
 | Mixed accepted / duplicate / needs_review / rejected; requeue after fix | `TestMixedOutcomes` |
 | 400 / 413 / 415 / 422 quarantined, never retried | `TestPermanentRejectsAreQuarantined` |
 | 401 (missing/invalid key) and 403 pause until retry; same batchId and bytes | `TestAuthFailurePausesUntilRetryNow` |
-| 409 `batch_conflict` / `event_id_conflict` → needs_review | `TestConflictMovesBatchToNeedsReview`, `TestEventIDConflictFromRealFingerprintMismatch` |
+| 409 `batch_conflict` / one-event `event_id_conflict` → needs_review | `TestConflictMovesBatchToNeedsReview` |
+| Multi-event `event_id_conflict` split until only the conflicting event needs review | `TestEventIDConflictFromRealFingerprintMismatch`, `TestEventIDConflictIsIsolatedInALargeBatch`, storage `TestSplitUploadBatchLimitsClaimsUntilSuspectsAreSent` |
+| Invalid UTF-8 `environmentalType` held locally, outbox keeps moving; self-check failure holds one event | `TestInvalidUTF8EnvironmentalTypeIsHeldNotWedged`, `TestSelfCheckFailureHoldsOnlyTheOffendingEvent` |
+| Retry limit → `local_retry_exhausted`, later deaths upload | `TestRetryExhaustedBatchMovesToNeedsReview` |
+| Untrusted certificate → `tls_certificate_invalid`, paused | `TestUntrustedCertificatePausesWithStableCode` |
+| Server codes stripped of control characters; key redacted in every `fmt` form | `TestServerCodesAreStrippedOfControlCharacters`, `TestCredentialIsRedactedInConfigAndClient` |
+| Concurrent migration skips a version another process applied | storage `TestApplyMigrationSkipsVersionAppliedByAnotherProcess` |
 | 429 honours `Retry-After` | `TestRateLimitHonoursRetryAfter` |
 | 503 / 502 capped backoff with jitter, identical resends | `TestServiceUnavailableRetriesWithCappedBackoff` |
 | Timeout after server commit: replay and per-event duplicate, no double count | `TestTimeoutAfterServerCommitDoesNotDoubleCount` |

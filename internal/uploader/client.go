@@ -3,6 +3,8 @@ package uploader
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/Nikolaj-Hvitfeldt/yeetcraft-companion/internal/config"
 )
 
 // Disposition is what the uploader must do with a batch after one send.
@@ -56,6 +61,10 @@ const (
 	CodeInterrupted        = "interrupted"
 	CodeInvalidResponse    = "invalid_response"
 	CodeUnexpectedRedirect = "unexpected_redirect"
+	// CodeTLSCertificateInvalid: the server certificate failed verification
+	// (expired, wrong host, unknown issuer, or a TLS-intercepting proxy).
+	// Retrying cannot fix it, so it pauses uploads like 401/403.
+	CodeTLSCertificateInvalid = "tls_certificate_invalid"
 )
 
 // SendResult is the classified outcome of one POST.
@@ -77,17 +86,20 @@ var ErrInvalidBaseURL = errors.New("invalid upload base URL")
 
 // Client posts batches to the v1 ingest route. It never logs or echoes the
 // credential, and it does not follow redirects (X-API-Key is a custom header
-// that Go would forward to the redirect target).
+// that Go would forward to the redirect target). The key stays a redacting
+// config.Secret and is revealed only when the request header is set. It is
+// held behind a pointer: fmt does not call String on unexported fields, but
+// prints a nested pointer as an address, so %+v of a Client cannot show it.
 type Client struct {
 	endpoint  string
-	apiKey    string
+	apiKey    *config.Secret
 	userAgent string
 	http      *http.Client
 }
 
 // NewClient validates baseURL (scheme and host only, no credentials, query,
 // or fragment) and builds a client with a whole-request timeout.
-func NewClient(baseURL, apiKey string, timeout time.Duration, userAgent string) (*Client, error) {
+func NewClient(baseURL string, apiKey config.Secret, timeout time.Duration, userAgent string) (*Client, error) {
 	endpoint, err := EndpointURL(baseURL)
 	if err != nil {
 		return nil, err
@@ -105,7 +117,7 @@ func NewClient(baseURL, apiKey string, timeout time.Duration, userAgent string) 
 	}
 	return &Client{
 		endpoint:  endpoint,
-		apiKey:    apiKey,
+		apiKey:    &apiKey,
 		userAgent: userAgent,
 		http: &http.Client{
 			Timeout:   timeout,
@@ -160,7 +172,7 @@ func (c *Client) Send(ctx context.Context, body []byte, now time.Time) SendResul
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-API-Key", c.apiKey)
+	req.Header.Set("X-API-Key", c.apiKey.Reveal())
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
 	}
@@ -221,6 +233,11 @@ func classifyTransportError(ctx context.Context, err error) SendResult {
 	if ctx.Err() != nil {
 		return SendResult{Disposition: Retry, Code: CodeInterrupted, Message: "upload interrupted by shutdown"}
 	}
+	if isCertificateError(err) {
+		// A fixed message: the error text can name hosts and issuers.
+		return SendResult{Disposition: Pause, Code: CodeTLSCertificateInvalid,
+			Message: "server certificate could not be verified (expired, wrong host, untrusted issuer, or a TLS-intercepting proxy)"}
+	}
 	var netErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
 		return SendResult{Disposition: Retry, Code: CodeNetworkTimeout, Message: "request timed out (server may be cold-starting)"}
@@ -228,17 +245,44 @@ func classifyTransportError(ctx context.Context, err error) SendResult {
 	return SendResult{Disposition: Retry, Code: CodeNetworkError, Message: "connection failed or was reset"}
 }
 
+func isCertificateError(err error) bool {
+	var (
+		verify    *tls.CertificateVerificationError
+		authority x509.UnknownAuthorityError
+		invalid   x509.CertificateInvalidError
+		hostname  x509.HostnameError
+	)
+	return errors.As(err, &verify) || errors.As(err, &authority) ||
+		errors.As(err, &invalid) || errors.As(err, &hostname)
+}
+
 func decodeError(raw []byte, status int) (string, string) {
 	fallback := "http_" + strconv.Itoa(status)
 	var envelope ErrorResponse
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Error.Code == "" {
+	if json.Unmarshal(raw, &envelope) != nil {
 		return fallback, http.StatusText(status)
 	}
-	code := envelope.Error.Code
+	code := SanitizeCode(envelope.Error.Code)
+	if code == "" {
+		return fallback, http.StatusText(status)
+	}
 	if len(code) > 64 {
 		code = fallback
 	}
 	return code, envelope.Error.Message
+}
+
+// SanitizeCode removes control characters (C0, DEL, C1) and invalid UTF-8
+// from a server-provided code before it is stored or printed, so the server
+// cannot send terminal escape sequences to the operator's console.
+func SanitizeCode(code string) string {
+	code = strings.ToValidUTF8(code, "")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, code)
 }
 
 // parseRetryAfter accepts delta-seconds or an HTTP-date.
